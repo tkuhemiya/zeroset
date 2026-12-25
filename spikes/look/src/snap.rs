@@ -28,7 +28,13 @@ pub fn note(p: &Plan, w: &Worker, q: usize, out: &mut Vec<Note>) {
 pub struct Part { pub name: u128, pub lo: [f32; 3], pub hi: [f32; 3], pub pad: [u32; 2] }
 /// Sizes and places inside the file for one picture.
 #[derive(Clone)]
-pub struct Room { pub w: usize, pub h: usize, pub bw: usize, pub bh: usize, sig: usize, parts: usize, surf: usize, notes: usize, listed: usize, img: usize, raw: usize, plane: usize, pub nr: usize, pub nc: usize }
+pub struct Room { pub w: usize, pub h: usize, pub bw: usize, pub bh: usize, sig: usize, parts: usize, surf: usize, notes: usize, listed: usize, img: usize, raw: usize, plane: usize, pub nr: usize, pub nc: usize, answers: [Answers; 2] }
+/// What rays found, for the middle of each pixel and for the extra samples: `have` has a bit for each kind of ray and
+/// block. `lanes`: the most rays of one kind in a block, or 0 if nothing is kept.
+#[derive(Clone, Copy)]
+struct Answers { have: usize, found: usize, near: usize, lanes: usize }
+/// The most room for ray answers in one picture. Only what is used takes up disk.
+const MOST: usize = 4 << 30;
 /// The most parts one world can join.
 pub const PARTS: usize = 128;
 /// A mapped file, or plain memory.
@@ -36,10 +42,10 @@ pub struct Snap { _file: Option<std::fs::File>, ptr: *mut u8, len: usize, pub ro
 unsafe impl Sync for Snap {} unsafe impl Send for Snap {}
 impl Drop for Snap { fn drop(&mut self) { unsafe { libc::munmap(self.ptr as _, self.len); } } }
 impl Snap {
-    /// `sizes`: width, height, values, values kept unsmoothed, kinds of ray.
-    pub fn open(path: Option<String>, sizes: &[(usize, usize, usize, usize, usize)], strips: usize) -> Snap {
+    /// `sizes`: width, height, values, values kept unsmoothed, kinds of ray, samples.
+    pub fn open(path: Option<String>, sizes: &[(usize, usize, usize, usize, usize, usize)], strips: usize) -> Snap {
         let mut at = 4096; let mut take = |n: usize| { let a = at; at = (at + n).next_multiple_of(4096); a }; let mut h = Hash::new(7); h.add(crate::store::engine() as u64); h.add(strips as u64);
-        let rooms = sizes.iter().map(|&(w, hh, nc, nraw, nr)| { for v in [w, hh, nc, nraw, nr] { h.add(v as u64) } let (bw, bh) = (w.div_ceil(8), hh.div_ceil(8)); let plane = w * hh; Room { w, h: hh, bw, bh, sig: take(16), parts: take(PARTS * nr.max(1) * size_of::<Part>()), surf: take(PARTS * nr.max(1) * 16), notes: take(bw * bh * nr * size_of::<Note>()), listed: take(bw * bh * 8), img: take(plane * 4 * nc), raw: take(plane * 4 * nraw), plane, nr, nc } }).collect(); let strips = take(strips); let len = at; let id = h.get() as u64;
+        let rooms = sizes.iter().map(|&(w, hh, nc, nraw, nr, sm)| { for v in [w, hh, nc, nraw, nr, sm] { h.add(v as u64) } let (bw, bh) = (w.div_ceil(8), hh.div_ceil(8)); let plane = w * hh; Room { w, h: hh, bw, bh, sig: take(16), parts: take(PARTS * nr.max(1) * size_of::<Part>()), surf: take(PARTS * nr.max(1) * 16), notes: take(bw * bh * nr * size_of::<Note>()), listed: take(bw * bh * 8), img: take(plane * 4 * nc), raw: take(plane * 4 * nraw), plane, nr, nc, answers: [64, if sm > 1 && sm <= 8 { 64 * sm } else { 0 }].map(|lanes| { let all = bw * bh * nr; let lanes = if all * (8 + lanes * 9) > MOST { 0 } else { lanes }; let some = lanes.min(1); Answers { have: take(bw * bh * 8 * some), found: take(all * (8 + lanes * 5) * some), near: take(all * lanes * 4), lanes } }) } }).collect(); let strips = take(strips); let len = at; let id = h.get() as u64;
         // someone else drawing the same picture? Then draw it without saving
         let file = path.and_then(|p| { let f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&p).expect("can't open the saved picture"); (unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(f) });
         let kept = file.is_some(); let (ptr, ok) = unsafe { match &file { None => (libc::mmap(std::ptr::null_mut(), len, 3, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0), false),
@@ -61,6 +67,12 @@ impl Snap {
     #[allow(clippy::mut_from_ref)] pub fn listed(&self, k: usize) -> &mut [u64] { let r = &self.rooms[k]; self.arr(r.listed, r.bw * r.bh) }
     pub fn img(&self, k: usize, c: usize) -> *mut f32 { let r = &self.rooms[k]; unsafe { self.ptr.add(r.img + c * r.plane * 4) as *mut f32 } }
     pub fn raw(&self, k: usize, c: usize) -> *mut f32 { let r = &self.rooms[k]; unsafe { self.ptr.add(r.raw + c * r.plane * 4) as *mut f32 } }
+    /// Which kinds of ray have answers kept for a block.
+    #[allow(clippy::mut_from_ref)] pub fn have(&self, k: usize, more: bool, block: usize) -> Option<&mut u64> { let a = &self.rooms[k].answers[more as usize]; (a.lanes > 0 && self.kept).then(|| &mut self.arr(a.have + block * 8, 1)[0]) }
+    /// A name for what went in, then which part each ray met (255 for none), how far it went, and how close it came.
+    #[allow(clippy::mut_from_ref, clippy::type_complexity)] pub fn answer(&self, k: usize, more: bool, ray: usize, block: usize) -> (&mut u64, &mut [u8], &mut [f32], &mut [f32]) { let r = &self.rooms[k]; let a = &r.answers[more as usize]; let i = ray * r.bw * r.bh + block; let at = a.found + i * (8 + a.lanes * 5); (&mut self.arr(at, 1)[0], self.arr(at + 8 + a.lanes * 4, a.lanes), self.arr(at + 8, a.lanes), self.arr(a.near + i * a.lanes * 4, a.lanes)) }
+    /// Parts were renumbered: `to` says how.
+    pub fn renumber(&self, k: usize, ray: usize, block: usize, to: &[usize]) { for more in [false, true] { if let Some(h) = self.have(k, more, block) { if *h >> ray & 1 == 1 { for i in self.answer(k, more, ray, block).1 { if *i < 255 { *i = to[*i as usize] as u8 } } } } } }
     #[allow(clippy::mut_from_ref)] pub fn bytes(&self, at: usize, n: usize) -> &mut [u8] { self.arr(self.strips + at, n) }
 }
 /// The finished picture, if nothing at all changed since the last run.

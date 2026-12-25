@@ -29,7 +29,8 @@ Test results that should shape the real engine. Only things the code can't tell 
 - **The engine should find surrounding boxes itself.** `any` hides its shapes in one part, so the barn scene takes 2.6 s without hand-made boxes and 0.5 s with them. A box that is too small silently cuts things off.
 - **Shadows are the largest ray cost,** then camera rays. Smoothing edges takes about a third of drawing time for 2% of the pixels.
 - **Saved shadows could help camera moves; saved empty space can't.** Telling every ray where it will land cut total work by only 1.7x, mostly from sun shadows. That is about the ceiling while every surface is still found exactly.
-- **Saved ray answers** should make fog, sun colour and material changes cheap. Not tested.
+- **Saved ray answers work.** For each 8x8 block and kind of ray, the engine keeps a hash of what went in and what came out. A ray is followed again only if its input changed or something moved near its path. At 1080p, before and after: sun colour 879 to 287 ms, sand colour 527 to 164, fog 745 to 282, sun direction 905 to 567, moving the ruin 246 to 175. The camera gains nothing. `check_edits.py` compares long chains of edits with drawing from scratch.
+- **Measure before building.** A `place` primitive for moves sounded right, but analysis was only 14 ms of 220.
 - **Setup alone takes 13-25 ms,** several times the whole preview target.
 
 ## Known faults in the spike

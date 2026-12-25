@@ -11,7 +11,7 @@ This project is a language, and a compiler that turns it into images, video and 
 | 1 | **The language can describe anything you can see.** No built-in shapes, materials or effects. | A new kind of scene needs a compiler change. Test: ten scenes unlike any we've tried. | failing: glass needed engine fixes |
 | 2 | **The same code makes images and video.** Time is just another input. | A scene must be rewritten to move, or 1080p video runs below 30 fps. | failing: 11-13 fps on a simple scene |
 | 3 | **The compiler never changes the meaning.** | Any visible difference from the slow, exact version. | close: under 1% of pixels differ |
-| 4 | **An edit is nearly instant.** | It misses the speed targets below. | failing: 216 ms to move an object, target 50 ms |
+| 4 | **An edit is nearly instant.** | It misses the speed targets below. | failing: 175 ms to move an object, target 50 ms |
 | 5 | **The language is small and hard to get wrong.** | It doesn't fit in one short guide, or code written from that guide often fails to compile. | partly: a small model that read the guide and two examples got 1 error in 82 tries, but its code was clumsy where the library had gaps |
 | 6 | **The compiler explains itself:** where an error is and how to fix it, why a pixel looks as it does, what makes a scene slow. | Someone has to guess, or write their own script to find out. | partly: says what is hidden, why, and where to look from. Doesn't say what's slow |
 | 7 | **Anything a program works out can come out as text,** in the language's own notation. | A named value can't be printed, or its text can't be pasted back into a program. | yes for values, functions, finished pixels, and what the camera sees. Not yet for video |
@@ -50,16 +50,16 @@ Proposed, on 4 cores, and confirmed in step 2. "Now" is the islands scene in the
 
 | At 1080p | Target | Now |
 |---|---|---|
-| First render | 1 s | 1.0 s |
+| First render | 1 s | 1.0-1.1 s |
 | Nothing changed | 10 ms | 7 ms |
-| Recolour one object | 20 ms | 72 ms |
-| Move one object | 50 ms | 216 ms |
-| Change the sun's colour | 100 ms | 813 ms |
-| Move the camera | 250 ms | 779 ms |
+| Recolour one object | 20 ms | 50 ms |
+| Move one object | 50 ms | 175 ms |
+| Change the sun's colour | 100 ms | 287 ms |
+| Move the camera | 250 ms | 923 ms |
 
-Previews at 256x144 should take 15 ms after moving one object. They take 56 ms now.
+Previews at 256x144 should take 15 ms after moving one object. They take 52 ms now.
 
-Changing the light's colour costs almost a full render today, although no ray changes. Saving what each ray found should fix that.
+Saving what each ray found made light, material and fog changes about three times faster. Most of what is left there is noise textures and light sums. It makes the first render up to 0.3 s slower, because the answers are written to disk.
 
 | Video, moving camera | Target | Now, on the simpler garage |
 |---|---|---|
@@ -68,16 +68,23 @@ Changing the light's colour costs almost a full render today, although no ray ch
 
 ## Primitives
 
-A primitive is something the compiler knows about, not a library function. It earns its place only if knowing about it makes a picture faster or possible, and it's never an object. Balls, cars, letters and lamps stay in the library.
+A primitive is something the compiler knows about, not a library function. It is never an object: balls, cars, letters and lamps stay in the library. Keep the list short, and prefer ones that combine.
 
-- **There today:** `trace` (follow a ray), `slope` (which way a surface faces), `store` (keep a picture for later steps), `known` (promise a fact) and `fold`.
-- **Proposed, not built:**
-  1. **`gather`,** a sum along a ray, for fog, smoke, fire, glow and cloudy plastic. Today each is a hand-written loop with a fixed 12 or 24 steps, even through empty air.
-  2. **`copies`,** many of one thing in different places. A world can join only 128 parts today, so grass, crowds and leaves need tricks.
-  3. **`place`,** move, turn and size. Written as plain math today. If the compiler knew them, it could tell that a moved thing is otherwise unchanged, which the 50 ms move target needs.
-  4. **Light kept apart from surfaces,** so changing a lamp follows no ray again. That's the 100 ms sun target.
+Each one answers a question about a formula that the formula can't answer cheaply by itself:
 
-Each is built only with a before and after timing on a test scene.
+| Question | Primitive | Gives |
+|---|---|---|
+| Where does it reach zero? | `trace` | surfaces, shadows, mirrors, glass |
+| How does it change here? | `slope` | the way a surface faces, light, outlines |
+| How much is there along the way? | **`gather`**, next | fog, smoke, fire, glow, cloudy plastic |
+| What is it on average? | **`average`**, proposed | soft shadows, blur from movement or focus, rough mirrors, smooth edges |
+| What was it before? | `store`, and **the last frame**, proposed for video | glow and blur; later water, smoke and trails |
+
+`fold` repeats, and `known` promises a fact. **`copies`** (many of one thing) is also proposed: a world can join only 128 parts today.
+
+A new one is built only if no combination of the others does the job, with a timing before and after.
+
+**Dropped after measuring:** `place` (move, turn, size). When an object moves, reading and analysing the scene takes about 14 of 220 ms, so knowing about moves would save almost nothing. **Light kept apart from surfaces** needed no primitive: the compiler now remembers what each ray found, by itself.
 
 ## Open decisions
 

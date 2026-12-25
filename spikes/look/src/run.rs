@@ -9,15 +9,36 @@ pub const BATCH: usize = 64;
 /// Most rays one picture may follow, one after another or side by side. Counters keep the search for
 /// where to look apart from the steps along single rays, so there are two for each.
 pub const RAYS: usize = 64;
-pub struct Worker { pub st: Vec<f32>, tmp: Vec<f32>, pub ids: Vec<Vec<[i32; 8]>>, cache: Vec<Vec<(u64, Arc<Code>)>>, pub steps: [u64; 2 * RAYS], pub evals: [u64; 2 * RAYS], pub no_cull: bool, brute: bool, pub time: [u64; 4], pub each: [u64; RAYS], old: Option<u32>, tune: [f32; 6], bend: bool }
+pub struct Worker { pub st: Vec<f32>, tmp: Vec<f32>, pub ids: Vec<Vec<[i32; 8]>>, cache: Vec<Vec<(u64, Arc<Code>)>>, pub steps: [u64; 2 * RAYS], pub evals: [u64; 2 * RAYS], pub no_cull: bool, brute: bool, pub time: [u64; 4], pub each: [u64; RAYS], old: Option<u32>, tune: [f32; 6], bend: bool, skip: [bool; BATCH] }
 fn tick() -> u64 { unsafe { std::arch::x86_64::_rdtsc() } }
-impl Worker { pub fn new(p: &Plan) -> Worker { Worker { st: vec![0.0; p.slots * 8 * BATCH], tmp: vec![0.0; p.slots * 8], ids: vec![vec![[0; 8]; BATCH]; p.rays.len()], cache: vec![vec![]; p.stages], steps: [0; 2 * RAYS], evals: [0; 2 * RAYS], time: [0; 4], each: [0; RAYS], old: std::env::var("OLD").ok().map(|v| v.parse().unwrap()), tune: { let v = std::env::var("TUNE").unwrap_or("0.4,0.06,0.1,400,2,0.1".into()); let v: Vec<f32> = v.split(',').map(|x| x.parse().unwrap()).collect(); [v[0], v[1], v[2], v[3], v[4], v[5]] }, bend: std::env::var("NO_BEND").is_err() && std::env::var("BRUTE").is_err(), no_cull: std::env::var("NO_CULL").is_ok() || std::env::var("BRUTE").is_ok(), brute: std::env::var("BRUTE").is_ok() } } }
+impl Worker { pub fn new(p: &Plan) -> Worker { Worker { st: vec![0.0; p.slots * 8 * BATCH], tmp: vec![0.0; p.slots * 8], ids: vec![vec![[0; 8]; BATCH]; p.rays.len()], cache: vec![vec![]; p.stages], steps: [0; 2 * RAYS], evals: [0; 2 * RAYS], time: [0; 4], each: [0; RAYS], old: std::env::var("OLD").ok().map(|v| v.parse().unwrap()), tune: { let v = std::env::var("TUNE").unwrap_or("0.4,0.06,0.1,400,2,0.1".into()); let v: Vec<f32> = v.split(',').map(|x| x.parse().unwrap()).collect(); [v[0], v[1], v[2], v[3], v[4], v[5]] }, bend: std::env::var("NO_BEND").is_err() && std::env::var("BRUTE").is_err(), no_cull: std::env::var("NO_CULL").is_ok() || std::env::var("BRUTE").is_ok(), brute: std::env::var("BRUTE").is_ok(), skip: [false; BATCH] } } }
 fn get(st: &[f32], p: usize, n: usize, slot: usize) -> F { F::from_slice(&st[(p * n + slot) * 8..]) }
 fn put(st: &mut [f32], p: usize, n: usize, slot: usize, v: F) { v.copy_to_slice(&mut st[(p * n + slot) * 8..][..8]) }
 fn mask(st: &[f32], p: usize, n: usize, slot: usize) -> M { get(st, p, n, slot).to_bits().cast::<i32>().simd_ne(i32x8::splat(0)) }
 
 /// Positions are in slots 0 and 1; results land in the plan's root slots.
-pub fn batch(p: &Plan, shapes: &[Shape], pics: &[*const f32], w: &mut Worker, np: usize) {
+/// Where answers of rays are kept between runs. `units`: a block, its sets of 8 rays, which kinds of ray may still use
+/// their old answers because nothing near them moved, and whether to keep new ones.
+pub struct Kept<'a> { pub snap: &'a crate::snap::Snap, pub k: usize, pub more: bool, pub units: &'a [(usize, std::ops::Range<usize>, u64, bool)] }
+/// A name for everything that goes into these rays, 0 if none is needed.
+fn asked(w: &Worker, n: usize, r: &Ray, qs: std::ops::Range<usize>) -> u64 {
+    let (mut a, mut b) = (u32x8::splat(0x9e37_79b9 ^ r.has_soft as u32), u32x8::splat(0x85eb_ca6b)); let mut any = false; let (p1, p2) = (u32x8::splat(0x9e37_79b1), u32x8::splat(0xc2b2_ae35));
+    for q in qs { let mut on = M::splat(true); for &(c, y) in &r.active { let v = mask(&w.st, q, n, c); on &= if y { v } else { !v } } any |= on.any(); let m = on.to_simd().cast::<u32>();
+        for v in std::iter::once(m).chain(r.args.iter().map(|&s| get(&w.st, q, n, s).to_bits() & m)) { a = (a ^ v) * p1; a ^= a >> u32x8::splat(15); b = (b ^ v) * p2; b ^= b >> u32x8::splat(13) } }
+    if !any { return 0 } let mut h = crate::store::Hash::new(21); for v in [a.to_array(), b.to_array()] { for c in v.chunks(2) { h.add(c[0] as u64 | (c[1] as u64) << 32) } } (h.get() as u64).max(1)
+}
+/// Follow one kind of ray, but only where the last run's answer won't do.
+fn rays(n: usize, r: &Ray, shape: &Shape, w: &mut Worker, ri: usize, np: usize, kept: &Kept) {
+    let mut names = [0u64; BATCH]; let mut same = [false; BATCH]; w.skip = [false; BATCH]; let mut left = false;
+    for (i, (block, qs, ok, _)) in kept.units.iter().enumerate() { names[i] = asked(w, n, r, qs.clone()); let have = kept.snap.have(kept.k, kept.more, *block).is_some_and(|h| *h >> ri & 1 == 1); same[i] = names[i] != 0 && ok >> ri & 1 == 1 && have && *kept.snap.answer(kept.k, kept.more, ri, *block).0 == names[i]; if same[i] { w.skip[qs.clone()].fill(true) } left |= !same[i] }
+    if left { trace(n, r, shape, w, ri, np) } w.skip = [false; BATCH];
+    for (i, (block, qs, _, keep)) in kept.units.iter().enumerate() { let Some(have) = kept.snap.have(kept.k, kept.more, *block) else { continue }; if names[i] == 0 { if *keep && *have >> ri & 1 == 1 { *have &= !(1 << ri) } continue } if !same[i] && !keep { continue }
+        let (name, ids, far, near) = kept.snap.answer(kept.k, kept.more, ri, *block); let at = |q: usize| (q - qs.start) * 8..(q - qs.start) * 8 + 8;
+        if same[i] { for q in qs.clone() { let l = at(q); let id = u8x8::from_slice(&ids[l.clone()]); let hit = id.simd_ne(u8x8::splat(255)).cast::<i32>(); put(&mut w.st, q, n, r.hits, F::from_slice(&far[l.clone()])); put(&mut w.st, q, n, r.hits + 1, hit.select(F::from_bits(u32x8::splat(u32::MAX)), s(0.0))); put(&mut w.st, q, n, r.hits + 2, if r.has_soft { F::from_slice(&near[l]) } else { hit.select(s(0.0), s(1.0)) }); w.ids[ri][q] = hit.select(id.cast::<i32>(), i32x8::splat(0)).to_array() } }
+        else { *name = names[i]; *have |= 1 << ri; for q in qs.clone() { let l = at(q); get(&w.st, q, n, r.hits).copy_to_slice(&mut far[l.clone()]); if r.has_soft { get(&w.st, q, n, r.hits + 2).copy_to_slice(&mut near[l.clone()]) } let hit = mask(&w.st, q, n, r.hits + 1); hit.select(i32x8::from_array(w.ids[ri][q]), i32x8::splat(255)).cast::<u8>().copy_to_slice(&mut ids[l]) } } }
+}
+fn trace(n: usize, r: &Ray, shape: &Shape, w: &mut Worker, ri: usize, np: usize) { if w.brute || w.old.map_or(r.has_soft, |o| o >> ri & 1 == 1) { follow(n, r, shape, w, ri, np) } else { chase(n, r, shape, w, ri, np) } }
+pub fn batch(p: &Plan, shapes: &[Shape], pics: &[*const f32], w: &mut Worker, np: usize, kept: Option<&Kept>) {
     let n = p.slots;
     for stage in 0..p.stages { let t0 = tick();
         for (ri, r) in p.rays.iter().enumerate().filter(|(_, r)| r.level + 1 == stage && !r.outs.is_empty()) { for q in 0..np {
@@ -29,7 +50,7 @@ pub fn batch(p: &Plan, shapes: &[Shape], pics: &[*const f32], w: &mut Worker, np
             let c = match w.cache[stage].iter().position(|c| c.0 == key) { Some(i) => i, None => { w.cache[stage].push((key, p.stage(stage, key))); w.cache[stage].len() - 1 } };
             let x = w.st[q * n * 8..].as_mut_ptr(); unsafe { w.cache[stage][c].1.run(x, x, pics.as_ptr()) } }
         w.time[1] += tick() - t1;
-        for (ri, r) in p.rays.iter().enumerate().filter(|(_, r)| r.level == stage) { let t = tick(); if w.brute || w.old.map_or(r.has_soft, |o| o >> ri & 1 == 1) { follow(n, r, &shapes[r.shape], w, ri, np) } else { chase(n, r, &shapes[r.shape], w, ri, np) } w.each[ri] += tick() - t }
+        for (ri, r) in p.rays.iter().enumerate().filter(|(_, r)| r.level == stage) { let t = tick(); if let Some(k) = kept { rays(n, r, &shapes[r.shape], w, ri, np, k) } else { trace(n, r, &shapes[r.shape], w, ri, np) } w.each[ri] += tick() - t }
     }
 }
 /// Distance to a part's box: never more than the distance to the part.
@@ -58,7 +79,7 @@ fn shared(q: &Shape, c: &Option<Code>, x: &mut [F], old: &mut [[F; 4]; 4], bv: &
         } else { *evals += 1; unsafe { (if x.len() > 3 { g.bent.as_ref().unwrap_or(&g.code) } else { &g.code }).run(x.as_ptr() as _, bv.as_mut_ptr() as _, std::ptr::null()) } } }
 }
 fn follow(n: usize, r: &Ray, shape: &Shape, w: &mut Worker, ri: usize, np: usize) {
-    let terms = &shape.terms; assert!(shape.groups.len() <= 4); let mut old = [[s(f32::NAN); 4]; 4]; let mut y = [s(0.0); 64]; let mut bv = [s(0.0); 64]; let t0 = tick(); let nb = np.div_ceil(8); let mut on = [M::splat(false); BATCH]; for q in 0..np { let mut m = M::splat(true); for &(c, y) in &r.active { let v = mask(&w.st, q, n, c); m &= if y { v } else { !v } } on[q] = m }
+    let terms = &shape.terms; assert!(shape.groups.len() <= 4); let mut old = [[s(f32::NAN); 4]; 4]; let mut y = [s(0.0); 64]; let mut bv = [s(0.0); 64]; let t0 = tick(); let nb = np.div_ceil(8); let mut on = [M::splat(false); BATCH]; for q in 0..np { let mut m = M::splat(true); for &(c, y) in &r.active { let v = mask(&w.st, q, n, c); m &= if y { v } else { !v } } on[q] = if w.skip[q] { M::splat(false) } else { m } }
     // one cone around each group of 64 rays: finds where they can start, and which parts they can touch
     let mut cone = [[0f32; 8]; 10]; let mut live = 0u8;
     for b in 0..nb { let qs = b * 8..(b * 8 + 8).min(np); let (mut c, mut k) = ([0f32; 6], 0.0); for q in qs.clone() { if !on[q].any() { continue } let z = on[q]; k += on[q].to_bitmask().count_ones() as f32; for a in 0..6 { c[a] += z.select(get(&w.st, q, n, r.args[a]), s(0.0)).reduce_sum() } }
@@ -108,7 +129,7 @@ struct Stretch { from: f32, to: f32, parts: Set, walled: Set }
 /// can be hit and how fast each part can fall there; then step single rays through those only.
 fn chase(n: usize, r: &Ray, shape: &Shape, w: &mut Worker, ri: usize, np: usize) {
     let t0 = tick(); let terms = &shape.terms; let nt = terms.len(); assert!(nt <= crate::snap::PARTS);
-    let mut on = [M::splat(false); BATCH]; for q in 0..np { let mut m = M::splat(true); for &(c, y) in &r.active { let v = mask(&w.st, q, n, c); m &= if y { v } else { !v } } on[q] = m }
+    let mut on = [M::splat(false); BATCH]; for q in 0..np { let mut m = M::splat(true); for &(c, y) in &r.active { let v = mask(&w.st, q, n, c); m &= if y { v } else { !v } } on[q] = if w.skip[q] { M::splat(false) } else { m } }
     // bounds of origins, directions, lengths and softness for each set of 8 rays, then for groups of 8 sets
     let bound = |q: usize| -> [(f32, f32); 8] { std::array::from_fn(|a| { let v = get(&w.st, q, n, r.args[a]); (on[q].select(v, s(f32::MAX)).reduce_min(), on[q].select(v, s(f32::MIN)).reduce_max()) }) };
     let none = [(f32::MAX, f32::MIN); 8]; let sets: Vec<[(f32, f32); 8]> = (0..np).map(|q| if on[q].any() { bound(q) } else { none }).collect();
@@ -174,6 +195,6 @@ fn chase(n: usize, r: &Ray, shape: &Shape, w: &mut Worker, ri: usize, np: usize)
                         let fall = rate + floor; let least = (t * s(0.0002) + s(0.0001)).simd_min(close / rate.simd_max(s(1e-6)));
                         let mut step = fall.simd_gt(s(1e-6)).select(((left - floor * t) / fall).simd_max(least), s(1e9)); if !smooth { step = step.simd_min(s((st.to - st.from) * 0.25)) }
                         let cross = if walled { step.simd_gt(wall) } else { M::splat(false) }; step = cross.select(wall + t * s(2e-6) + s(2e-5), step); let over = (t + step).simd_ge(to); let step = over.select(to - t, step); left = act.select(if smooth { over.select(left - rate * step, floor * (t + step)) } else { s(0.0) }, left); left = cross.select(s(-1e9), left); wall -= step; t = act.select(t + step, t); act &= !over } } }
-            hit &= on; w.ids[ri][q] = id.to_array(); put(&mut w.st, q, n, r.hits, best); put(&mut w.st, q, n, r.hits + 1, hit.select(F::from_bits(u32x8::splat(u32::MAX)), s(0.0))); put(&mut w.st, q, n, r.hits + 2, near) } }
+            hit &= on; w.ids[ri][q] = id.to_array(); put(&mut w.st, q, n, r.hits, best); put(&mut w.st, q, n, r.hits + 1, hit.select(F::from_bits(u32x8::splat(u32::MAX)), s(0.0))); put(&mut w.st, q, n, r.hits + 2, if r.has_soft { near } else { hit.select(s(0.0), s(1.0)) }) } }
     w.time[3] += tick() - t1;
 }
