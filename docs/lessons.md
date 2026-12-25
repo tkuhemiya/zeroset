@@ -1,0 +1,44 @@
+# Lessons
+
+Test results that should shape the real engine. Only things the code can't tell you. Timings are from 4 virtual cores and drift by 15-20%.
+
+## Worked
+
+- **Compiled plain math beats hand-written shapes.** Ten boxes took 30 ns against 51. An interpreter took 499.
+- **Knowing how sharply a formula can bend** gives much longer safe steps than steepness alone.
+- **Region programs for bundled rays** cut camera ray time by about 40%.
+- **Redrawing only what an edit can reach** made edits to one object 4-7x faster at 1080p. After 104 random edits, at most 0.012% of pixels were visibly off.
+- **Saving values nobody reads yet.** Adding outlines took 105 ms with depth already saved, against 777 ms without.
+- **Shadows for one pixel in 16,** with a fallback to full rays, cut drawing from 649 to 519 ms with 0.07% of pixels visibly off.
+- **One video segment per core** encodes 540p at 536 fps with SVT-AV1, against 279 fps with its own threading.
+
+## Didn't work
+
+- **Region programs for shadow rays:** up to 2.3x slower.
+- **Guessing the closest approach between steps:** drew false dark bands.
+- **Taking longer steps and backing up when they fail.**
+- **Reusing whole colours between video frames:** moving the data cost more than it saved. Reusing only shadows gained about 3%.
+- **AVX-512:** 0-15% faster in the garage test. AVX2 is enough to start with.
+- **Compressing saved work with zlib:** about 3 seconds on one core at 1080p.
+
+## Where the next speed is
+
+- **Shadows are the largest ray cost,** then camera rays. Smoothing edges takes about a third of drawing time for 2% of the pixels.
+- **Saved shadows could help camera moves; saved empty space can't.** Telling every ray where it will land cut total work by only 1.7x, mostly from sun shadows. That is about the ceiling while every surface is still found exactly.
+- **Saved ray answers** should make fog, sun colour and material changes cheap. Not tested.
+- **Setup alone takes 13-25 ms,** several times the whole preview target.
+
+## Known faults in the spike
+
+- Speckles in the tower's seams, cause unknown.
+- `repeat` only sees the shape in its own cell, so shade stops at cell edges.
+- The steepness proof misses jumps in repeated patterns.
+- Skipping work visibly changes 0.02-0.05% of pixels. It should change none.
+- Saved machine code is run as it is, so its folder must be private to the user.
+
+## Worth going back to
+
+- [Lightspeed](https://people.csail.mit.edu/jrk/lightspeed/lightspeed_preprint.pdf): a compiler that splits work into saved and live parts. The closest to our approach.
+- [Cheaper stand-ins for distance functions](https://perso.liris.cnrs.fr/eric.galin/Articles/2025-lod.pdf): best lead for forests and far detail. Not tested.
+- [Lipschitz Pruning](https://wbrbr.org/publications/LipschitzPruning/): shorter formulas per region of space.
+- [Lean 4](https://github.com/leanprover/lean4): swaps slow definitions for proven faster ones. A model for adding speed rules in our library.
