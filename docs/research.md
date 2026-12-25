@@ -139,6 +139,6 @@ These are ordinary engine work, so they belong in the real engine and not in ano
 
 ## Recommended next step
 
-Settle the [language direction](compiler-split.md), then render one full picture from plain math before building the smallest full version.
+The [language direction](compiler-split.md) is settled and [one full picture](look-spike.md) has been rendered from plain math. Next, make following rays faster, since that is where most of the time goes.
 
 To rerun the numbers, see [spikes/README.md](../spikes/README.md).

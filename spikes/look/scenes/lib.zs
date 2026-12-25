@@ -1,0 +1,101 @@
+# The library. Everything here is ordinary code in the language: nothing is special to the engine.
+
+# ---- numbers and vectors
+pi = 3.14159265
+dot = (a, b) => sum(a * b)
+length = v => sqrt(dot(v, v))
+normalize = v => v / max(length(v), 0.000001)
+clamp = (x, low = 0, high = 1) => min(max(x, low), high)
+mix = (a, b, t) => a + (b - a) * t
+fract = x => x - floor(x)
+smooth = (a, b, x) => let t = clamp((x - a) / (b - a)) t * t * (3 - 2 * t)
+cross = (a, b) => a.yzx * b.zxy - a.zxy * b.yzx
+reflect = (d, n) => d - n * (2 * dot(d, n))
+# e to the x, for x at or below zero
+decay = x => max(1 + x / 256, 0)^256
+# sine from plain arithmetic, with two facts the compiler can use
+sin = known(x =>
+  let t = x / (2 * pi)
+  let f = t - round(t)
+  let y = f * (8 - 16 * abs(f))
+  y + 0.225 * (y * abs(y) - y), { low: -1.01, high: 1.01, steep: 1.02 })
+cos = x => sin(x + pi / 2)
+turn = (a, u) => let c = cos(a) let s = sin(a) [c * u.x - s * u.y, s * u.x + c * u.y]
+
+# ---- noise
+hash2 = i =>
+  let a = fract(i.xyx * [0.1031, 0.1030, 0.0973])
+  let b = a + dot(a, a.yzx + 33.33)
+  fract((b.x + b.y) * b.z)
+noise2 = known(p =>
+  let i = floor(p) let f = p - i let u = f * f * (3 - 2 * f)
+  mix(mix(hash2(i), hash2(i + [1, 0]), u.x), mix(hash2(i + [0, 1]), hash2(i + [1, 1]), u.x), u.y), { low: 0, high: 1, steep: 2.2 })
+layers = (n, f) => p => fold(n, 0, (sum, i) => sum + f(p * fold(i, 1, (a, k) => a * 2.03) + i * 17) * fold(i, 0.5, (a, k) => a / 2))
+
+# ---- space: a point to a point
+move = by => shape => p => shape(p - by)
+spin = angle => shape => p => let q = turn(angle, p.xz) shape([q.x, p.y, q.y])
+tilt = angle => shape => p => let q = turn(angle, p.xy) shape([q.x, q.y, p.z])
+# copies on a grid. `shape` also gets the number of its cell and must stay `gap` clear of the cell's edge
+repeat = (every, gap) => shape => p =>
+  let t = p.xz / every let cell = round(t) let q = (t - cell) * every
+  let wall = every / 2 - max(abs(q.x), abs(q.y))
+  let s = shape([q.x, p.y, q.y], cell)
+  { ...s, d: min(s.d, wall + gap) }
+
+# ---- distances
+# work on a costly shape only near a cheap one that surrounds it
+within = (outer, margin = 0.1) => shape => p => let o = outer(p) let s = shape(p) { ...s, d: if o > margin then o else max(o, s.d) }
+within_d = (outer, margin = 0.1) => shape => p => let o = outer(p) if o > margin then o else max(o, shape(p))
+ball = r => p => length(p) - r
+block = (size, round = 0) => p => let q = abs(p) - size length(max(q, 0)) + min(max(q), 0) - round
+rod = (r, h) => p => length([p.x, max(p.y - h, -p.y, 0), p.z]) - r
+ring = (big, r) => p => length([length(p.xz) - big, p.y]) - r
+soft_min = k => known((a, b) => let h = max(k - abs(a - b), 0) min(a, b) - h * h / (4 * k), { steep: 1, average: true })
+blend = (k, b) => a => p => soft_min(k)(a(p), b(p))
+cut = b => a => p => max(a(p), -b(p))
+
+# ---- surfaces: a distance plus what it looks like. A look takes { p, n } and gives a record
+paint = look => shape => p => { d: shape(p), look }
+matte = color => at => { color, rough: 1, mirror: 0, glow: [0, 0, 0], n: at.n }
+over = (amount, top) => under => at => let t = amount(at) let a = under(at) let b = top(at)
+  { color: mix(a.color, b.color, t), rough: mix(a.rough, b.rough, t), mirror: mix(a.mirror, b.mirror, t), glow: mix(a.glow, b.glow, t), n: mix(a.n, b.n, t) }
+glowing = light => under => at => { ...under(at), glow: light(at) }
+join = b => a => p => let x = a(p) let y = b(p) if x.d < y.d then x else y
+
+# ---- light: a ray to a colour
+camera = (from, to, zoom = 1.6) => xy =>
+  let f = normalize(to - from) let r = normalize(cross(f, [0, 1, 0])) let u = cross(r, f)
+  let s = (xy - [width / 2, height / 2]) * (2 / height)
+  { from, dir: normalize(f * zoom + r * s.x - u * s.y) }
+# follow a ray, then hand what it found to `shade`, or the sky if it found nothing
+see = (world, far, shade, sky) => ray =>
+  let h = trace(world, { ...ray, far })
+  let n = normalize(slope(world, h.at))
+  let m = world(h.at).look({ p: h.at, n })
+  if h.hit then { ...shade({ p: h.at, n: m.n, face: n, t: h.t, dir: ray.dir, m }), sky: 0 } else { color: sky(ray.dir), depth: far, n: [0, 0, 0], sky: 1 }
+render = (camera, light) => xy => light(camera(xy))
+
+# ---- pictures: a picture to a picture
+luma = c => dot(c, [0.3, 0.6, 0.1])
+# read between pixels
+between = (pic, shrink) => xy => let q = xy / shrink - 0.5 let i = floor(q) let f = q - i
+  let at = o => pic((i + o + 0.5) * shrink)
+  mix(mix(at([0, 0]), at([1, 0]), f.x), mix(at([0, 1]), at([1, 1]), f.x), f.y)
+bloom = (amount, from = 1) => pic =>
+  let bright = store(xy => let c = pic(xy).color + pic(xy + [2, 2]).color + pic(xy + [2, 0]).color + pic(xy + [0, 2]).color max(c / 4 - from, 0), { shrink: 4 })
+  let blur = (src, step) => xy => fold(17, [0, 0, 0], (s, i) => s + src(xy + step * (i - 8)) * decay(-(i - 8)^2 / 24)) / 8.6
+  let across = store(blur(bright, [4, 0]), { shrink: 4 })
+  let soft = store(blur(across, [0, 4]), { shrink: 4 })
+  let wide = store(blur(soft, [16, 0]), { shrink: 4 })
+  let wider = store(blur(wide, [0, 16]), { shrink: 4 })
+  xy => { ...pic(xy), color: pic(xy).color + (between(soft, 4)(xy) + between(wider, 4)(xy)) * (amount / 2) }
+outline = (width, ink) => pic => xy =>
+  let a = pic(xy)
+  let edge = o => let b = pic(xy + o * width) let c = pic(xy - o * width)
+    max(smooth(0.02, 0.06, abs(b.depth + c.depth - 2 * a.depth) / a.depth), smooth(0.5, 0.9, length(b.n - c.n) / 1.4) * smooth(60, 20, a.depth))
+  { ...a, color: mix(a.color, ink, max(edge([1, 0]), edge([0, 1]))) }
+# film-like curve, then the encoding screens expect
+film = (exposure = 1) => pic => xy => let x = pic(xy).color * exposure
+  let c = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)) screen(c)
+screen = c => let a = sqrt(clamp(c)) let b = sqrt(a) clamp(0.585122 * a + 0.783140 * b - 0.368262 * sqrt(b))

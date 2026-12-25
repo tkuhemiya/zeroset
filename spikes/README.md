@@ -24,3 +24,11 @@ Flags: `--draft`, `--h 540`, `--threads N`, `--cam orbit|still`, `--keep` (redra
 `flicker.py a.y4m b.y4m` compares two 1080p clips frame by frame and needs numpy.
 
 `mathc/` compiles plain arithmetic to machine code and works out boxes and steepness from the formula alone. Run it with `RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C target-cpu=x86-64-v3" cargo run --release` inside that folder. It needs AVX2.
+
+`look/` runs scenes written in the language. Inside that folder:
+
+```bash
+RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C target-cpu=x86-64-v3" cargo run --release -- scenes/islands.zs --picture picture --out islands.png
+```
+
+`--picture` picks any definition in the file, such as `cartoon` or `neon`. `--size 960x540`, `--threads 1`, `--time 2.5` and `--runs 3` also work. Set `NO_CULL=1` to turn off skipping. It needs AVX2.

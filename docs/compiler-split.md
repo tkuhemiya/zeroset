@@ -46,7 +46,7 @@ Steepness decides how far a ray can safely step. Too high a proven value is safe
 - **Jumps are a hole in the current proof.** Where a repeated pattern doesn't line up at its seams, the steepness check misses the jump.
 - **Intent can't be worked out:** which detail matters, or whether an approximation looks acceptable.
 
-Proposal: never reject a formula for being hard. Fall back to range checks, which work on any formula, and have `cost` name the slow line and the fact that would help. The fallback's speed is untested.
+Proposal: never reject a formula for being hard. Fall back to range checks, which work on any formula, and have `cost` name the slow line and the fact that would help. In the spike, a formula with no proof uses the steepest slope seen at sample points instead, which can miss.
 
 ## Ideas from Lean 4
 
@@ -61,7 +61,7 @@ We would not copy its proof system. It is far more than a renderer needs.
 
 ## Composing
 
-Everything is a function and `|>` chains them. The syntax is only a sketch.
+Everything is a function and `|>` chains them. The syntax here is a sketch; the working version is in [`islands.zs`](../spikes/look/scenes/islands.zs).
 
 ```
 ball   = p => length(p) - 1
@@ -89,11 +89,11 @@ The compiler joins a chain into one formula, so the first four stages should add
 
 `preview`, `draft` and `final` become ordinary library values that a scene can replace.
 
-## Still open
+## Settled
 
-1. **Is lighting written in the language too?** Suggested: yes. The engine offers "follow this ray"; the six surface values and the standard lighting become a library.
-2. **Can a scene load data, such as a scanned face or a photo texture?** Formulas can't practically reproduce those. The spec leaves out meshes.
+1. **Lighting is written in the language.** The engine offers "follow this ray"; everything else is a library.
+2. **Start with pure math.** Leave room for loading data, such as scans or photos, later.
 
-## Suggested next spike
+## Tested
 
-Render one non-garage picture end to end from plain math, with chained surface, light and picture effects, and time the whole frame.
+One scene with three looks has been rendered from text this way: [look-spike.md](look-spike.md). The approach works. Speed is the open problem.

@@ -1,0 +1,105 @@
+//! Splits a picture's formula into programs: one between each round of rays, plus one for each
+//! (ray, part of the union it can land on). Nothing here is declared by the scene.
+use crate::{graph::{Op::*, *}, jit::{compile, Code}, lang::Lang};
+use std::{cell::RefCell, collections::{HashMap, HashSet}, sync::{atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed}, Arc, Mutex, OnceLock}, time::Instant};
+/// `gate`: a cheap test, and the answer when it passes for every ray. `guide`: proven never to reach zero, so it only limits steps.
+/// `base`: parts too big for a box, computed together so shared math is done once.
+pub struct Shape { pub terms: Vec<Term>, pub base: Option<Code>, pub groups: Vec<Group> }
+/// Parts behind the same cheap test, computed together and only when the test fails.
+pub struct Group { pub cheap: usize, pub mask: usize, pub code: Code, pub slots: Vec<usize> }
+/// `base`: where the shared program leaves this part's value. `gate`: a cheap value and the test for when it will do.
+/// `guide`: proven never to reach zero, so it only limits steps.
+pub struct Term { pub base: Option<usize>, pub group: Option<usize>, pub gate: Option<Code>, pub guide: bool, pub lo: [f32; 3], pub hi: [f32; 3], pub code: Code, pub inv: f32, pub steep: f32, pub axes: [f32; 3], pub proven: bool }
+pub struct Ray { pub j: usize, pub level: usize, pub shape: usize, pub args: [usize; 8], pub hits: usize, pub active: Vec<(usize, bool)>, terms: HashMap<Id, usize>, pub outs: Vec<(Id, usize)>, surf: Vec<OnceLock<Code>>, pub has_soft: bool }
+pub struct Plan { g: G, depth: Vec<usize>, lits: Vec<Option<Vec<(Id, bool)>>>, pub slot: HashMap<Id, usize>, pub slots: usize, front: HashMap<Id, usize>, pub rays: Vec<Ray>, outs: Vec<Vec<Id>>, pub masks: Vec<Vec<(Id, usize)>>, variants: Vec<Mutex<HashMap<u64, Arc<Code>>>>, pub roots: Vec<usize>, pub stages: usize, pub compile_ns: AtomicU64, pub programs: AtomicUsize }
+
+fn leaves(g: &G, t: &HashMap<Id, usize>, i: Id, out: &mut Vec<usize>) -> bool { if let Some(&k) = t.get(&i) { out.push(k); return true } if let Min(a, b) = g.ops[i as usize] { leaves(g, t, a, out) && leaves(g, t, b, out) } else if let Some((_, _, m)) = g.gate(i) { leaves(g, t, m, out) } else { false } }
+fn literal(g: &G, c: Id, yes: bool, out: &mut Vec<(Id, bool)>) { match (g.ops[c as usize], yes) { (Not(a), _) => literal(g, a, !yes, out), (And(a, b), true) | (Or(a, b), false) => { literal(g, a, yes, out); literal(g, b, yes, out) } _ => if !out.contains(&(c, yes)) { out.push((c, yes)) } } }
+
+impl Plan {
+    pub fn new(l: &mut Lang, roots: &[Id]) -> Plan {
+        // where each ray lands, which part of the union is it on?
+        let mut terms: Vec<HashMap<Id, usize>> = vec![]; let mut counts = vec![];
+        for j in 0..l.traces.len() { let (shape, from, dir, t) = { let t = &l.traces[j]; (t.shape, t.from, t.dir, t.t) }; let at: [Id; 3] = std::array::from_fn(|k| { let m = l.g.mul(dir[k], t); l.g.add(from[k], m) }); let parts = l.g.parts(l.shapes[shape].root); let flat: Vec<Id> = parts.iter().flat_map(|p| [p.0, p.1]).collect(); let ids = l.g.at(&flat, at); let mut m = HashMap::new(); for (k, i) in ids.into_iter().enumerate() { m.entry(i).or_insert(k / 2); } counts.push(parts.len()); terms.push(m) }
+        let g = l.g.clone(); let n = g.ops.len();
+        let mut depth = vec![0usize; n]; let level = |depth: &Vec<usize>, j: usize| { let t = &l.traces[j]; t.from.iter().chain(&t.dir).chain([&t.far, &t.soft]).map(|&i| depth[i as usize]).max().unwrap() };
+        for i in 0..n { depth[i] = match g.ops[i] { Hit(j, _) => level(&depth, j as usize) + 1, o => o.args().into_iter().flatten().map(|a| depth[a as usize]).max().unwrap_or(0) } }
+        // choices settled by knowing the part that was hit
+        let settles = |i: Id| -> Option<usize> { let (a, b) = match g.ops[i as usize] { Lt(a, b) | Min(a, b) => (a, b), _ => return None }; (0..terms.len()).find(|&j| { let mut v = vec![]; leaves(&g, &terms[j], a, &mut v) && leaves(&g, &terms[j], b, &mut v) }) };
+        let mut front = HashMap::new();
+        for i in 0..n as Id { let j = match g.ops[i as usize] { Sel(c, ..) => settles(c), Min(..) => settles(i), _ => None }; if let Some(j) = j { if depth[i as usize] == level(&depth, j) + 1 { front.insert(i, j); } } }
+        // under which conditions is each value needed at all?
+        let mut lits: Vec<Option<Vec<(Id, bool)>>> = vec![None; n]; for &r in roots { lits[r as usize] = Some(vec![]) }
+        fn meet(l: &mut Option<Vec<(Id, bool)>>, s: &[(Id, bool)]) { match l { None => *l = Some(s.to_vec()), Some(v) => v.retain(|x| s.contains(x)) } }
+        for i in (0..n).rev() { if let Hit(j, k) = g.ops[i] { if k > 0 { continue } let mut all = None; for k in 0..3 { if let Some(s) = lits[i + k].clone() { meet(&mut all, &s) } } if let Some(s) = all { lits[i] = Some(s.clone()); let t = &l.traces[j as usize]; for &a in t.from.iter().chain(&t.dir).chain([&t.far, &t.soft]) { meet(&mut lits[a as usize], &s) } } continue }
+            let Some(s) = lits[i].clone() else { continue };
+            if let Sel(c, a, b) = g.ops[i] { meet(&mut lits[c as usize], &s); for (x, y) in [(a, true), (b, false)] { let mut q = s.clone(); if settles(c).is_none() { literal(&g, c, y, &mut q) } meet(&mut lits[x as usize], &q) } } else { for a in g.ops[i].args().into_iter().flatten() { meet(&mut lits[a as usize], &s) } } }
+        let mut p = Plan { depth, lits, slot: HashMap::new(), slots: 2, front, rays: vec![], outs: vec![], masks: vec![], variants: vec![], roots: vec![], stages: 0, compile_ns: 0.into(), programs: 0.into(), g };
+        for i in 0..n as Id { if let Var(v @ 0..=1) = p.g.ops[i as usize] { p.slot.insert(i, v as usize); } }
+        let mut seen = HashSet::new(); let mut todo: Vec<Id> = roots.to_vec(); let mut used: Vec<usize> = vec![]; let mut surf: Vec<Vec<(Id, usize)>> = vec![vec![]; l.traces.len()];
+        p.outs = vec![vec![]; 1 + p.depth.iter().max().unwrap()];
+        while let Some(i) = todo.pop() { if p.slot.contains_key(&i) { continue }
+            if let Hit(j, _) = p.g.ops[i as usize] { let j = j as usize; let t = &l.traces[j]; for k in 0..3 { p.slot.insert(t.t + k, p.slots); p.slots += 1 } used.push(j); todo.extend(t.from.iter().chain(&t.dir).chain([&t.far, &t.soft]));
+                for (c, _) in p.lits[t.t as usize].clone().unwrap() { if p.depth[c as usize] <= level(&p.depth, j) { todo.push(c) } } continue }
+            p.slot.insert(i, p.slots); let mode = p.front.get(&i).copied(); if let Some(j) = mode { surf[j].push((i, p.slots)) } else { p.outs[p.depth[i as usize]].push(i) } p.slots += 1;
+            let s = p.depth[i as usize]; let mut st = vec![i]; while let Some(x) = st.pop() { if !seen.insert((mode, x)) { continue } for a in p.g.ops[x as usize].args().into_iter().flatten() { match p.g.ops[a as usize] { C(_) | Var(_) => {} Hit(..) => todo.push(a), _ if p.depth[a as usize] < s || p.front.get(&a).map_or(false, |f| Some(*f) != mode) => todo.push(a), _ => st.push(a) } } } }
+        used.sort(); used.dedup(); p.stages = 1 + used.iter().map(|&j| level(&p.depth, j) + 1).max().unwrap_or(0);
+        for j in used { let t = &l.traces[j]; let lv = level(&p.depth, j); let sl = |i: Id| p.slot[&i];
+            let active = p.lits[t.t as usize].as_ref().unwrap().iter().filter(|(c, _)| p.depth[*c as usize] <= lv).map(|&(c, y)| (sl(c), y)).collect();
+            let nt = counts[j]; p.rays.push(Ray { j, level: lv, shape: t.shape, args: [sl(t.from[0]), sl(t.from[1]), sl(t.from[2]), sl(t.dir[0]), sl(t.dir[1]), sl(t.dir[2]), sl(t.far), sl(t.soft)], hits: sl(t.t), active, terms: terms[j].clone(), outs: surf[j].clone(), surf: (0..nt).map(|_| OnceLock::new()).collect(), has_soft: l.g.val(t.soft) != Some(0.0) }) }
+        // yes/no values worth specialising on: which rays hit, and what decides whether a ray is needed
+        let mut m: Vec<Id> = p.rays.iter().map(|r| l.traces[r.j].t + 1).collect(); for r in &p.rays { for (c, _) in p.lits[l.traces[r.j].t as usize].clone().unwrap() { if p.slot.contains_key(&c) && !m.contains(&c) { m.push(c) } } }
+        for s in 0..p.stages { p.masks.push(m.iter().filter(|&&c| p.depth[c as usize] < s || (p.depth[c as usize] == s && matches!(p.g.ops[c as usize], Hit(..)))).map(|&c| (c, p.slot[&c])).take(20).collect()); p.variants.push(Mutex::new(HashMap::new())) }
+        p.roots = roots.iter().map(|r| p.slot[r]).collect(); p
+    }
+    fn build(&self, outs: &[Id], stage: usize, known: &HashMap<Id, bool>, land: Option<(&Ray, usize)>) -> Code {
+        let t0 = Instant::now();
+        struct B<'a> { p: &'a Plan, stage: usize, known: &'a HashMap<Id, bool>, land: Option<(&'a Ray, usize)>, o: RefCell<G>, m: RefCell<HashMap<Id, Id>> }
+        impl B<'_> {
+            fn go(&self, i: Id, top: bool) -> Id {
+                if let (Some(&r), false) = (self.m.borrow().get(&i), top) { return r }
+                let q = self.p.g.ops[i as usize];
+                let r = 'v: {
+                    if let Some(&b) = self.known.get(&i) { break 'v self.o.borrow_mut().yes(b) } if let C(_) = q { break 'v self.o.borrow_mut().raw(q) }
+                    if let Some(&s) = self.p.slot.get(&i) { let mine = self.land.map(|l| l.0.j); if self.p.depth[i as usize] < self.stage || matches!(q, Hit(..) | Var(_)) || self.p.front.get(&i).map_or(false, |f| Some(*f) != mine) { break 'v self.o.borrow_mut().raw(Var(s as u16)) } }
+                    if let (Some((r, k)), Lt(a, b) | Min(a, b)) = (self.land, q) { let (mut x, mut y) = (vec![], vec![]); if leaves(&self.p.g, &r.terms, a, &mut x) && leaves(&self.p.g, &r.terms, b, &mut y) { let (x, y) = (x.contains(&k), y.contains(&k)); if x || y { break 'v if let Min(..) = q { self.go(if x { a } else { b }, false) } else { self.o.borrow_mut().yes(x) } } } }
+                    match q { Known(_, a) => self.go(a, false), Sel(c, a, b) => { let c = self.go(c, false); let bits = self.o.borrow().bits(c); match bits { Some(0) => self.go(b, false), Some(_) => self.go(a, false), None => { let a = self.go(a, false); let b = self.go(b, false); self.o.borrow_mut().op(Sel(c, a, b)) } } }
+                        q => { let q = q.map(|a| self.go(a, false)); self.o.borrow_mut().op(q) } }
+                };
+                self.m.borrow_mut().insert(i, r); r
+            }
+        }
+        let b = B { p: self, stage, known, land, o: RefCell::new(G::default()), m: Default::default() };
+        let roots: Vec<(Id, usize)> = outs.iter().map(|&i| (b.go(i, true), self.slot[&i])).collect(); let c = compile(&b.o.borrow(), &roots);
+        self.compile_ns.fetch_add(t0.elapsed().as_nanos() as u64, Relaxed); self.programs.fetch_add(1, Relaxed); c
+    }
+    /// Program for a stage when some yes/no values are the same for all eight pixels. Two bits each: 0 mixed, 1 all no, 2 all yes.
+    pub fn stage(&self, s: usize, key: u64) -> Arc<Code> {
+        let mut v = self.variants[s].lock().unwrap(); if let Some(c) = v.get(&key) { return c.clone() }
+        let known: HashMap<Id, bool> = self.masks[s].iter().enumerate().filter_map(|(k, m)| match key >> (2 * k) & 3 { 0 => None, x => Some((m.0, x == 2)) }).collect();
+        let outs: Vec<Id> = self.outs[s].iter().copied().filter(|&i| !self.lits[i as usize].iter().flatten().any(|(c, y)| known.get(c) == Some(&!y))).collect();
+        let c = Arc::new(self.build(&outs, s, &known, None)); v.insert(key, c.clone()); c
+    }
+    /// Program for the surface where a ray landed on part `k`.
+    pub fn surface<'a>(&'a self, r: &'a Ray, k: usize) -> &'a Code { r.surf[k].get_or_init(|| self.build(&r.outs.iter().map(|o| o.0).collect::<Vec<_>>(), r.level + 1, &HashMap::new(), Some((r, k)))) }
+}
+/// Compile every part of a shape's union, and find the box it fits in and how steep it can get.
+pub fn terms(l: &mut Lang, shape: usize, dom: f32, threads: usize) -> Shape {
+    let parts: Vec<Id> = l.g.parts(l.shapes[shape].root).into_iter().map(|p| p.0).collect(); let g = &l.g; let out: Vec<OnceLock<Term>> = parts.iter().map(|_| OnceLock::new()).collect();
+    let vars = |from: &G, ids: &[Id]| { let mut o = G::default(); let r = o.copy(from, ids, false, |o, i| if let Var(k) = from.ops[i as usize] { Some(o.raw(Var(k - P))) } else { None }); (o, r) };
+    crate::each_tile(threads, parts.len(), |next| while let Some(n) = next() { let mut o = G::default(); let r = o.copy(g, &[parts[n]], true, |_, _| None)[0]; let g = o; let (mut steep, mut axes) = crate::facts::steep(&g, r, dom); let proven = steep.is_finite() && steep < 50.0;
+        let b = crate::facts::bounds(&g, r, dom, 0.03); let edge = |v: f32| if v.abs() > dom * 0.99 { v.signum() * 1e9 } else { v }; let guide = b.is_none(); let b = b.unwrap_or([(-dom, dom); 3]);
+        let (o, r) = vars(&g, &[r]); let r = r[0]; let (code, gate) = match (o.gate(r), o.ops[r as usize]) { (Some((c, a, _)), Sel(_, _, full)) => (compile(&o, &[(full, 0)]), Some(compile(&o, &[(a, 0), (c, 1)]))), _ => (compile(&o, &[(r, 0)]), None) };
+        if !proven { steep = sampled(&code, dom) * 1.2 } for a in &mut axes { *a = a.min(steep) } let _ = out[n].set(Term { base: None, group: None, gate, guide, lo: b.map(|v| edge(v.0)), hi: b.map(|v| edge(v.1)), code, inv: 1.0 / steep.max(1e-3), steep, axes, proven }); });
+    let mut terms: Vec<Term> = out.into_iter().map(|t| t.into_inner().unwrap()).collect();
+    let (o, ids) = vars(g, &parts); let mut roots: Vec<(Id, usize)> = vec![]; let mut found: Vec<(Id, Id, Vec<(Id, usize)>)> = vec![]; let mut n = 0;
+    for (t, i) in terms.iter_mut().zip(ids) { if t.hi[0] - t.lo[0] < 1e8 && t.hi[2] - t.lo[2] < 1e8 && !t.guide { continue } t.base = Some(n); if let (Some((c, a, _)), Sel(_, _, full)) = (o.gate(i), o.ops[i as usize]) { let k = found.iter().position(|f| (f.0, f.1) == (c, a)).unwrap_or_else(|| { found.push((c, a, vec![])); found.len() - 1 }); found[k].2.push((full, n)); t.group = Some(k) } else { roots.push((i, n)) } n += 1 }
+    let mut groups = vec![]; for (c, a, m) in found { roots.extend([(a, n), (c, n + 1)]); groups.push(Group { cheap: n, mask: n + 1, code: compile(&o, &m), slots: m.iter().map(|m| m.1).collect() }); n += 2 }
+    assert!(n <= 32, "too many endless parts"); let base = (n > 0).then(|| compile(&o, &roots)); Shape { terms, base, groups }
+}
+/// Steepest slope seen at random points.
+pub fn sampled(c: &Code, dom: f32) -> f32 {
+    let (mut worst, mut s, mut o) = (0f32, 1u32, [0f32; 8]); let mut rnd = || { s ^= s << 13; s ^= s >> 17; s ^= s << 5; s as f32 / u32::MAX as f32 * 2.0 - 1.0 };
+    for n in 0..20000 { let r = dom * [1.0, 0.3, 0.1, 0.03][n % 4]; let q = [rnd() * r, rnd() * r * 0.3, rnd() * r]; let mut x = [[0f32; 8]; 3]; for k in 0..3 { for i in 0..8 { x[k][i] = q[k] + if i == 2 * k { 4e-3 } else if i == 2 * k + 1 { -4e-3 } else { 0.0 } } } unsafe { c.run(x.as_ptr() as _, o.as_mut_ptr(), std::ptr::null()) } let v = (0..3).map(|k| ((o[2 * k] - o[2 * k + 1]) / 8e-3).powi(2)).sum::<f32>().sqrt(); if v.is_finite() { worst = worst.max(v) } }
+    worst
+}

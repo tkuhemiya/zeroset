@@ -1,0 +1,146 @@
+//! The language: numbers, vectors, records and functions. Running a scene program doesn't draw
+//! anything. It produces the arithmetic that will.
+use crate::graph::{Op::*, *};
+use std::{collections::{BTreeMap, HashMap}, rc::Rc};
+#[derive(Clone, Debug, PartialEq)]
+enum T { Num(f32), Id(String), Sym(&'static str) }
+#[derive(Clone, Debug)]
+struct Tok { t: T, line: usize, first: bool, top: bool }
+#[derive(Debug)]
+pub enum E { Num(f32), Var(String, usize), Lam(Rc<Vec<(String, Option<E>)>>, Rc<E>), Call(Box<E>, Vec<(Option<String>, E)>, usize), Field(Box<E>, String, usize), List(Vec<E>), Rec(Vec<(Option<String>, E)>), If(Box<E>, Box<E>, Box<E>), Let(String, Box<E>, Box<E>), Bin(&'static str, Box<E>, Box<E>, usize), Un(&'static str, Box<E>, usize) }
+#[derive(Clone)]
+pub enum V { N(Id), F(Rc<Clos>), B(&'static str), L(Rc<Vec<V>>), R(Rc<BTreeMap<String, V>>), Pick(Id, Rc<V>, Rc<V>), Fact(Rc<V>, Rc<BTreeMap<String, V>>), Pic(usize) }
+pub struct Clos { p: Rc<Vec<(String, Option<E>)>>, body: Rc<E>, env: Env }
+type Env = Option<Rc<Frame>>;
+pub struct Frame { name: String, v: V, up: Env }
+type R<X> = Result<X, String>;
+
+const SYMS: [&str; 27] = [";", "|>", "=>", "...", "<=", ">=", "(", ")", "[", "]", "{", "}", ",", ":", "+", "-", "*", "/", "^", "<", ">", "=", ".", "if", "then", "else", "let"];
+fn lex(s: &str) -> R<Vec<Tok>> {
+    let mut out = vec![];
+    for (ln, l) in s.lines().enumerate() { let b = l.as_bytes(); let mut i = 0; let mut first = true;
+        while i < b.len() { if b[i] == b'#' { break } if b[i].is_ascii_whitespace() { i += 1; continue }
+            let st = i; let t = if b[i].is_ascii_digit() { while i < b.len() && (b[i].is_ascii_digit() || (b[i] == b'.' && b.get(i + 1).map_or(false, |c| c.is_ascii_digit()))) { i += 1 } T::Num(l[st..i].parse().unwrap()) }
+                else if b[i].is_ascii_alphabetic() { while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1 } let w = &l[st..i]; match SYMS.iter().find(|s| **s == w) { Some(s) => T::Sym(s), None => T::Id(w.into()) } }
+                else { let y = SYMS.iter().find(|y| l[i..].starts_with(**y)).ok_or(format!("line {}: unexpected `{}`", ln + 1, &l[i..]))?; i += y.len(); T::Sym(y) };
+            out.push(Tok { t, line: ln + 1, first, top: st == 0 }); first = false } }
+    Ok(out)
+}
+struct Pr { t: Vec<Tok>, i: usize }
+impl Pr {
+    fn is(&self, s: &str) -> bool { self.t.get(self.i).map_or(false, |k| !k.top && matches!(k.t, T::Sym(x) if x == s)) }
+    fn eat(&mut self, s: &str) -> bool { let r = self.is(s); if r { self.i += 1 } r }
+    fn line(&self) -> usize { self.t.get(self.i).or(self.t.last()).map_or(0, |k| k.line) }
+    fn want(&mut self, s: &str) -> R<()> { if self.eat(s) { Ok(()) } else { Err(format!("line {}: expected `{s}`", self.line())) } }
+    fn id(&mut self) -> R<String> { if let Some(Tok { t: T::Id(s), .. }) = self.t.get(self.i) { self.i += 1; Ok(s.clone()) } else { Err(format!("line {}: expected a name", self.line())) } }
+    fn named(&self) -> bool { matches!(self.t.get(self.i).map(|k| &k.t), Some(T::Id(_))) && matches!(self.t.get(self.i + 1).map(|k| &k.t), Some(T::Sym(":"))) }
+    fn lam_ahead(&self) -> bool { let sym = |i: usize, s: &str| matches!(self.t.get(i).map(|k| &k.t), Some(T::Sym(x)) if *x == s);
+        if matches!(self.t.get(self.i).map(|k| &k.t), Some(T::Id(_))) { return sym(self.i + 1, "=>") } if !self.is("(") { return false }
+        let (mut d, mut i) = (0, self.i); while i < self.t.len() { if sym(i, "(") { d += 1 } if sym(i, ")") { d -= 1; if d == 0 { return sym(i + 1, "=>") } } i += 1 } false }
+    fn expr(&mut self) -> R<E> {
+        if self.eat("let") { let n = self.id()?; self.want("=")?; let v = self.expr()?; self.eat(";"); return Ok(E::Let(n, Box::new(v), Box::new(self.expr()?))) }
+        if self.eat("if") { let c = self.expr()?; self.want("then")?; let a = self.expr()?; self.want("else")?; return Ok(E::If(Box::new(c), Box::new(a), Box::new(self.expr()?))) }
+        if self.lam_ahead() { let mut ps = vec![]; if self.eat("(") { while !self.eat(")") { let n = self.id()?; let d = if self.eat("=") { Some(self.expr()?) } else { None }; ps.push((n, d)); if !self.is(")") { self.want(",")? } } } else { ps.push((self.id()?, None)) } self.want("=>")?; return Ok(E::Lam(Rc::new(ps), Rc::new(self.expr()?))) }
+        self.bin(0)
+    }
+    fn bin(&mut self, lv: usize) -> R<E> {
+        const L: [&[&str]; 6] = [&["|>"], &["or"], &["and"], &["<", ">", "<=", ">="], &["+", "-"], &["*", "/"]];
+        if lv == L.len() { return self.un() } let mut a = self.bin(lv + 1)?;
+        'o: loop { let ln = self.line(); for op in L[lv] { let word = matches!(self.t.get(self.i), Some(Tok { t: T::Id(w), top: false, .. }) if w == op); if word { self.i += 1 } if word || self.eat(op) { let b = self.bin(lv + 1)?; a = if *op == "|>" { E::Call(Box::new(b), vec![(None, a)], ln) } else { E::Bin(op, Box::new(a), Box::new(b), ln) }; continue 'o } } return Ok(a) }
+    }
+    fn un(&mut self) -> R<E> { let ln = self.line(); if self.eat("-") { return Ok(E::Un("-", Box::new(self.un()?), ln)) } if matches!(self.t.get(self.i), Some(Tok { t: T::Id(w), .. }) if w == "not") { self.i += 1; return Ok(E::Un("not", Box::new(self.un()?), ln)) }
+        let a = self.post()?; if self.eat("^") { return Ok(E::Bin("^", Box::new(a), Box::new(self.un()?), ln)) } Ok(a) }
+    fn post(&mut self) -> R<E> { let mut a = self.atom()?; loop { let ln = self.line(); let new = self.t.get(self.i).map_or(true, |k| k.first);
+        if !new && self.eat("(") { let mut v = vec![]; while !self.eat(")") { let n = if self.named() { let n = self.id()?; self.want(":")?; Some(n) } else { None }; v.push((n, self.expr()?)); if !self.is(")") { self.want(",")? } } a = E::Call(Box::new(a), v, ln) }
+        else if self.eat(".") { a = E::Field(Box::new(a), self.id()?, ln) } else { return Ok(a) } } }
+    fn atom(&mut self) -> R<E> { let ln = self.line();
+        if self.eat("(") { let e = self.expr()?; self.want(")")?; return Ok(e) }
+        if self.eat("[") { let mut v = vec![]; while !self.eat("]") { v.push(self.expr()?); if !self.is("]") { self.want(",")? } } return Ok(E::List(v)) }
+        if self.eat("{") { let mut v = vec![]; while !self.eat("}") { if self.eat("...") { v.push((None, self.expr()?)) } else { let n = self.id()?; let e = if self.eat(":") { self.expr()? } else { E::Var(n.clone(), ln) }; v.push((Some(n), e)) } if !self.is("}") { self.want(",")? } } return Ok(E::Rec(v)) }
+        match self.t.get(self.i).map(|k| (k.t.clone(), k.top)) { Some((T::Num(x), _)) => { self.i += 1; Ok(E::Num(x)) } Some((T::Id(s), false)) => { self.i += 1; Ok(E::Var(s, ln)) } _ => Err(format!("line {ln}: expected a value")) } }
+}
+pub struct Trace { pub shape: usize, pub from: [Id; 3], pub dir: [Id; 3], pub far: Id, pub soft: Id, pub t: Id }
+/// A shape some ray looks for, written in terms of P.
+pub struct Shape { pub root: Id }
+pub struct Stored { pub shrink: usize, pub smooth: usize, pub base: usize, pub roots: Vec<Id>, pub keys: Vec<(String, usize)> }
+pub struct Lang { pub g: G, pub traces: Vec<Trace>, pub shapes: Vec<Shape>, pub pics: Vec<Stored>, pub size: (usize, usize), global: HashMap<String, Rc<E>>, memo: HashMap<String, V>, chans: usize }
+const PRIMS: [&str; 16] = ["abs", "sqrt", "floor", "round", "min", "max", "sum", "count", "fold", "slope", "trace", "store", "known", "raw", "list", "print"];
+
+impl Lang {
+    pub fn new(size: (usize, usize), time: f32) -> Lang { let mut l = Lang { g: G::default(), traces: vec![], shapes: vec![], pics: vec![], size, global: HashMap::new(), memo: HashMap::new(), chans: 0 }; for (n, v) in [("width", size.0 as f32), ("height", size.1 as f32), ("time", time)] { let c = l.g.c(v); l.memo.insert(n.into(), V::N(c)); } let y = l.g.yes(true); l.memo.insert("true".into(), V::N(y)); let y = l.g.yes(false); l.memo.insert("false".into(), V::N(y)); for p in PRIMS { l.memo.insert(p.into(), V::B(p)); } l }
+    pub fn load(&mut self, file: &str, src: &str) -> R<()> { let tag = |e: String| format!("{file}, {e}"); let mut p = Pr { t: lex(src).map_err(tag)?, i: 0 }; if file == "lib.zs" { for k in &mut p.t { k.line += 1_000_000 } }
+        while p.i < p.t.len() { let k = p.t[p.i].clone(); if !k.top { return Err(tag(format!("line {}: a definition must start at the left edge", k.line))) } let n = p.id().map_err(tag)?; p.want("=").map_err(tag)?; let e = p.expr().map_err(tag)?; if let Some(q) = p.t.get(p.i) { if !q.top { return Err(tag(format!("line {}: didn't expect this here", q.line))) } } if self.memo.contains_key(&n) { return Err(tag(format!("line {}: `{n}` already means something, pick another name", k.line))) } self.global.insert(n, Rc::new(e)); } Ok(()) }
+    fn global(&mut self, n: &str, ln: usize) -> R<V> { if let Some(v) = self.memo.get(n) { return Ok(v.clone()) } let e = self.global.get(n).cloned().ok_or(format!("line {ln}: nothing is called `{n}`"))?; let v = self.ev(&e, &None)?; self.memo.insert(n.into(), v.clone()); Ok(v) }
+    fn num(&self, v: &V, ln: usize) -> R<Id> { if let V::N(i) = v { Ok(*i) } else { Err(format!("line {ln}: expected a number, got {}", kind(v))) } }
+    fn vec3(&self, v: &V, ln: usize) -> R<[Id; 3]> { if let V::L(l) = v { if l.len() == 3 { return Ok([self.num(&l[0], ln)?, self.num(&l[1], ln)?, self.num(&l[2], ln)?]) } } Err(format!("line {ln}: expected three numbers, got {}", kind(v))) }
+    fn list(v: Vec<Id>) -> V { V::L(Rc::new(v.into_iter().map(V::N).collect())) }
+    /// Apply an operation number by number, stretching a single number across a vector.
+    fn zip(&mut self, a: &V, b: &V, ln: usize, f: &mut dyn FnMut(&mut G, Id, Id) -> Id) -> R<V> { Ok(match (a, b) { (V::N(x), V::N(y)) => V::N(f(&mut self.g, *x, *y)),
+        (V::L(x), V::L(y)) if x.len() == y.len() => V::L(Rc::new(x.iter().zip(y.iter()).map(|(p, q)| self.zip(p, q, ln, f)).collect::<R<_>>()?)), (V::L(x), V::N(_)) => V::L(Rc::new(x.iter().map(|p| self.zip(p, b, ln, f)).collect::<R<_>>()?)), (V::N(_), V::L(y)) => V::L(Rc::new(y.iter().map(|q| self.zip(a, q, ln, f)).collect::<R<_>>()?)),
+        _ => return Err(format!("line {ln}: can't combine {} with {}", kind(a), kind(b))) }) }
+    fn each(&mut self, a: &V, ln: usize, f: fn(Id) -> Op) -> R<V> { let b = V::N(0); self.zip(a, &b, ln, &mut |g, x, _| g.op(f(x))) }
+    /// `if` on a condition that varies per pixel: works on numbers, vectors, records and functions.
+    fn pick(&mut self, c: Id, a: &V, b: &V, ln: usize) -> R<V> { Ok(match (a, b) { (V::N(x), V::N(y)) => V::N(self.g.op(Sel(c, *x, *y))), (V::L(x), V::L(y)) if x.len() == y.len() => V::L(Rc::new(x.iter().zip(y.iter()).map(|(p, q)| self.pick(c, p, q, ln)).collect::<R<_>>()?)),
+        (V::R(x), V::R(y)) => { let mut m = BTreeMap::new(); for (k, p) in x.iter() { let q = y.get(k).ok_or(format!("line {ln}: only one side of this choice has `{k}`"))?; m.insert(k.clone(), self.pick(c, p, q, ln)?); } if let Some(k) = y.keys().find(|k| !x.contains_key(*k)) { return Err(format!("line {ln}: only one side of this choice has `{k}`")) } V::R(Rc::new(m)) }
+        (V::F(..) | V::B(..) | V::Pick(..) | V::Fact(..), V::F(..) | V::B(..) | V::Pick(..) | V::Fact(..)) => V::Pick(c, Rc::new(a.clone()), Rc::new(b.clone())), _ => return Err(format!("line {ln}: both sides must be the same kind of thing, got {} and {}", kind(a), kind(b))) }) }
+    fn ev(&mut self, e: &E, env: &Env) -> R<V> { Ok(match e {
+        E::Num(x) => V::N(self.g.c(*x)),
+        E::Var(n, ln) => { let mut f = env; while let Some(r) = f { if r.name == *n { return Ok(r.v.clone()) } f = &r.up } return self.global(n, *ln) }
+        E::Lam(p, b) => V::F(Rc::new(Clos { p: p.clone(), body: b.clone(), env: env.clone() })),
+        E::Let(n, v, b) => { let v = self.ev(v, env)?; let up = Some(Rc::new(Frame { name: n.clone(), v, up: env.clone() })); return self.ev(b, &up) }
+        E::If(c, a, b) => { let c = self.ev(c, env)?; let c = self.num(&c, 0)?; match self.g.bits(c) { Some(0) => return self.ev(b, env), Some(_) => return self.ev(a, env), None => { let (a, b) = (self.ev(a, env)?, self.ev(b, env)?); return self.pick(c, &a, &b, 0) } } }
+        E::List(v) => V::L(Rc::new(v.iter().map(|x| self.ev(x, env)).collect::<R<_>>()?)),
+        E::Rec(v) => { let mut m = BTreeMap::new(); for (n, x) in v { let x = self.ev(x, env)?; match (n, x) { (Some(n), x) => { m.insert(n.clone(), x); } (None, V::R(r)) => for (k, x) in r.iter() { m.insert(k.clone(), x.clone()); }, (_, x) => return Err(format!("`...` needs a record, got {}", kind(&x))) } } V::R(Rc::new(m)) }
+        E::Un(o, a, ln) => { let a = self.ev(a, env)?; if *o == "not" { self.each(&a, *ln, Not)? } else { let z = V::N(self.g.c(0.0)); self.zip(&z, &a, *ln, &mut |g, x, y| g.op(Sub(x, y)))? } }
+        E::Bin("^", a, b, ln) => { let (a, b) = (self.ev(a, env)?, self.ev(b, env)?); let n = self.num(&b, *ln)?; let mut n = self.g.val(n).filter(|n| *n >= 1.0 && n.fract() == 0.0).ok_or(format!("line {ln}: powers must be whole numbers known in advance"))? as u32; let (mut r, mut q) = (None, a); loop { if n & 1 == 1 { r = Some(match r { None => q.clone(), Some(r) => self.zip(&r, &q, *ln, &mut |g, x, y| g.op(Mul(x, y)))? }) } n >>= 1; if n == 0 { break r.unwrap() } q = self.zip(&q, &q, *ln, &mut |g, x, y| g.op(Mul(x, y)))? } }
+        E::Bin(o, a, b, ln) => { let (a, b) = (self.ev(a, env)?, self.ev(b, env)?); let o = *o; self.zip(&a, &b, *ln, &mut |g, x, y| match o { "+" => g.op(Add(x, y)), "-" => g.op(Sub(x, y)), "*" => g.op(Mul(x, y)), "/" => g.op(Div(x, y)), "<" => g.op(Lt(x, y)), ">" => g.op(Lt(y, x)), "and" => g.op(And(x, y)), "or" => g.op(Or(x, y)), "<=" => { let m = g.op(Lt(y, x)); g.op(Not(m)) } _ => { let m = g.op(Lt(x, y)); g.op(Not(m)) } })? }
+        E::Field(a, n, ln) => { let a = self.ev(a, env)?; match &a { V::R(m) => m.get(n).cloned().ok_or(format!("line {ln}: this record has no `{n}`; it has {}", m.keys().cloned().collect::<Vec<_>>().join(", ")))?,
+            V::L(l) => { let ix = |c: char| "xyzw".find(c).or("rgba".find(c)).and_then(|i| l.get(i).cloned()).ok_or(format!("line {ln}: no `{n}` in a list of {}", l.len())); if n.len() == 1 { ix(n.chars().next().unwrap())? } else { V::L(Rc::new(n.chars().map(ix).collect::<R<_>>()?)) } } _ => return Err(format!("line {ln}: `.{n}` needs a record or vector, got {}", kind(&a))) } }
+        E::Call(f, args, ln) => { let f = self.ev(f, env)?; let a = args.iter().map(|(n, x)| Ok((n.clone(), self.ev(x, env)?))).collect::<R<Vec<_>>>()?; return self.call(&f, a, *ln) }
+    }) }
+    fn flat(v: &V, pre: &str, out: &mut Vec<(String, Id)>) { match v { V::N(i) => out.push((pre.into(), *i)), V::L(l) => for (i, x) in l.iter().enumerate() { Self::flat(x, &format!("{pre}/{i}"), out) }, V::R(m) => for (k, x) in m.iter() { Self::flat(x, &format!("{pre}.{k}"), out) }, _ => {} } }
+    fn point(&mut self) -> V { Self::list((0..3).map(|k| self.g.raw(Var(P + k))).collect()) }
+    /// The distance formula of a shape, in terms of P.
+    fn dist(&mut self, f: &V, ln: usize) -> R<Id> { let p = self.point(); let r = self.call(f, vec![(None, p)], ln)?; match &r { V::R(m) => { let d = m.get("d").ok_or(format!("line {ln}: a shape's record needs `d`, its distance"))?; self.num(d, ln) } r => self.num(r, ln) } }
+    pub fn call(&mut self, f: &V, a: Vec<(Option<String>, V)>, ln: usize) -> R<V> {
+        match f {
+            V::F(c) => { let mut env = c.env.clone(); if a.len() > c.p.len() { return Err(format!("line {ln}: too many inputs, this takes {}", c.p.len())) } let mut got: Vec<Option<V>> = vec![None; c.p.len()];
+                for (k, (n, v)) in a.into_iter().enumerate() { let i = match n { None => k, Some(n) => c.p.iter().position(|p| p.0 == n).ok_or(format!("line {ln}: there is no input called `{n}`"))? }; got[i] = Some(v) }
+                for (i, v) in got.into_iter().enumerate() { let v = match (v, &c.p[i].1) { (Some(v), _) => v, (None, Some(d)) => self.ev(d, &env)?, _ => return Err(format!("line {ln}: missing input `{}`", c.p[i].0)) }; env = Some(Rc::new(Frame { name: c.p[i].0.clone(), v, up: env })) }
+                self.ev(&c.body, &env) }
+            V::Pick(c, x, y) => { let (p, q) = (self.call(x, a.clone(), ln)?, self.call(y, a, ln)?); self.pick(*c, &p, &q, ln) }
+            V::Fact(f, m) => { let mut ins = vec![]; for (_, v) in &a { Self::flat(v, "", &mut ins) } let r = self.call(f, a, ln)?; let r = self.num(&r, ln)?; let get = |l: &Lang, k: &str, d: f32| m.get(k).and_then(|v| if let V::N(i) = v { l.g.val(*i) } else { None }).unwrap_or(d);
+                let t = Fact { inputs: ins.iter().map(|x| x.1).collect(), low: get(self, "low", f32::NEG_INFINITY), high: get(self, "high", f32::INFINITY), steep: get(self, "steep", f32::INFINITY), average: m.contains_key("average") }; Ok(V::N(self.g.know(t, r))) }
+            V::Pic(k) => { let p = match a.first() { Some((_, V::L(l))) if l.len() == 2 => [self.num(&l[0], ln)?, self.num(&l[1], ln)?], _ => return Err(format!("line {ln}: read a picture with a position, as in picture([x, y])")) };
+                let (s, base) = (self.pics[*k].shrink, self.pics[*k].base); let (w, h) = (self.size.0.div_ceil(s), self.size.1.div_ceil(s)); let g = &mut self.g;
+                let mut ix = |v: Id, n: usize| { let k = g.c(1.0 / s as f32); let v = g.mul(v, k); let v = g.op(Floor(v)); let z = g.c(0.0); let v = g.op(Max(v, z)); let m = g.c((n - 1) as f32); g.op(Min(v, m)) }; let (x, y) = (ix(p[0], w), ix(p[1], h)); let k_ = g.c(w as f32); let y = g.mul(y, k_); let i = g.add(y, x);
+                let keys = self.pics[*k].keys.clone(); let mut vals = HashMap::new(); for (n, c) in &keys { vals.insert(n.clone(), self.g.op(Read((base + c) as u16, i))); } Ok(rebuild("", &keys, &vals)) }
+            V::B(n) => { let v: Vec<V> = a.into_iter().map(|x| x.1).collect(); let need = |k: usize| if v.len() < k { Err(format!("line {ln}: `{n}` needs {k} inputs")) } else { Ok(()) }; need(1)?;
+                match *n {
+                    "abs" => self.each(&v[0], ln, Abs), "sqrt" => self.each(&v[0], ln, Sqrt), "floor" => self.each(&v[0], ln, Floor), "round" => self.each(&v[0], ln, Round),
+                    "min" | "max" => { let lo = *n == "min"; let items = if v.len() == 1 { if let V::L(l) = &v[0] { l.to_vec() } else { v } } else { v }; let mut r = items[0].clone(); for x in &items[1..] { r = self.zip(&r, x, ln, &mut |g, p, q| g.op(if lo { Min(p, q) } else { Max(p, q) }))? } Ok(r) }
+                    "sum" => { let V::L(l) = &v[0] else { return Err(format!("line {ln}: `sum` needs a list")) }; let mut r = l[0].clone(); for x in &l[1..] { r = self.zip(&r, x, ln, &mut |g, p, q| g.op(Add(p, q)))? } Ok(r) }
+                    // fold(count, start, (so_far, i) => ...): the only loop, and its length is known in advance
+                    "fold" => { need(3)?; let n = self.num(&v[0], ln)?; let n = self.g.val(n).ok_or(format!("line {ln}: a loop's length must be known in advance"))? as usize; if n > 256 { return Err(format!("line {ln}: {n} rounds is over the limit of 256")) } let mut r = v[1].clone(); for i in 0..n { let i = V::N(self.g.c(i as f32)); r = self.call(&v[2], vec![(None, r), (None, i)], ln)? } Ok(r) }
+                    "known" => { need(2)?; let V::R(m) = &v[1] else { return Err(format!("line {ln}: `known` needs a record of facts")) }; Ok(V::Fact(Rc::new(v[0].clone()), m.clone())) }
+                    "slope" => { need(2)?; let d = self.dist(&v[0], ln)?; let at = self.vec3(&v[1], ln)?; let s = self.g.slopes(d); Ok(Self::list(self.g.at(&s, at))) }
+                    "trace" => { need(2)?; let d = self.dist(&v[0], ln)?; let shape = self.shapes.iter().position(|s| s.root == d).unwrap_or_else(|| { self.shapes.push(Shape { root: d }); self.shapes.len() - 1 });
+                        let V::R(m) = &v[1] else { return Err(format!("line {ln}: `trace` needs a ray")) }; let get = |k: &str| m.get(k).ok_or(format!("line {ln}: a ray needs `{k}`")); let (from, dir, far) = (self.vec3(get("from")?, ln)?, self.vec3(get("dir")?, ln)?, self.num(get("far")?, ln)?); let soft = match m.get("soft") { Some(s) => self.num(s, ln)?, None => self.g.c(0.0) };
+                        let j = self.traces.iter().position(|t| (t.shape, t.from, t.dir, t.far, t.soft) == (shape, from, dir, far, soft)).unwrap_or(self.traces.len()); let h: [Id; 3] = std::array::from_fn(|k| self.g.raw(Hit(j as u8, k as u8))); if j == self.traces.len() { self.traces.push(Trace { shape, from, dir, far, soft, t: h[0] }) }
+                        let at = Self::list((0..3).map(|k| { let m = self.g.mul(dir[k], h[0]); self.g.add(from[k], m) }).collect()); Ok(V::R(Rc::new([("t", V::N(h[0])), ("hit", V::N(h[1])), ("near", V::N(h[2])), ("at", at)].into_iter().map(|(k, v)| (k.to_string(), v)).collect()))) }
+                    "store" => { let opt = |l: &Lang, k: &str| v.get(1).and_then(|o| if let V::R(m) = o { m.get(k).cloned() } else { None }).and_then(|x| if let V::N(i) = x { l.g.val(i) } else { None }).unwrap_or(1.0) as usize; let (shrink, smooth) = (opt(self, "shrink"), opt(self, "smooth"));
+                        let xy = Self::list(vec![self.g.raw(Var(0)), self.g.raw(Var(1))]); let r = self.call(&v[0], vec![(None, xy)], ln)?; let mut f = vec![]; Self::flat(&r, "", &mut f); let roots: Vec<Id> = f.iter().map(|x| x.1).collect(); let keys = f.into_iter().enumerate().map(|(i, x)| (x.0, i)).collect();
+                        let base = self.chans; self.chans += roots.len(); self.pics.push(Stored { shrink, smooth, base, roots, keys }); Ok(V::Pic(self.pics.len() - 1)) }
+                    n => Err(format!("line {ln}: `{n}` isn't available yet")) } }
+            v => Err(format!("line {ln}: expected a function, got {}", kind(v))),
+        }
+    }
+    /// Run the program: `picture` is stored as the last picture.
+    pub fn run(&mut self, name: &str) -> R<()> { let p = self.global(name, 0)?; self.call(&V::B("store"), vec![(None, p)], 0)?; Ok(()) }
+}
+fn rebuild(pre: &str, keys: &[(String, usize)], vals: &HashMap<String, Id>) -> V {
+    if let Some(&i) = vals.get(pre) { return V::N(i) }
+    let mut names: Vec<(char, String)> = vec![]; for (k, _) in keys { if let Some(r) = k.strip_prefix(pre) { if let Some(c) = r.chars().next().filter(|c| "./".contains(*c)) { let n: String = r[1..].chars().take_while(|c| !"./".contains(*c)).collect(); if !names.contains(&(c, n.clone())) { names.push((c, n)) } } } }
+    if names[0].0 == '/' { V::L(Rc::new(names.iter().map(|(c, n)| rebuild(&format!("{pre}{c}{n}"), keys, vals)).collect())) } else { V::R(Rc::new(names.iter().map(|(c, n)| (n.clone(), rebuild(&format!("{pre}{c}{n}"), keys, vals))).collect())) }
+}
+fn kind(v: &V) -> &'static str { match v { V::N(_) => "a number", V::L(_) => "a list", V::R(_) => "a record", V::Pic(_) => "a stored picture", _ => "a function" } }
