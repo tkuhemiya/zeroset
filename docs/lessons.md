@@ -40,6 +40,18 @@ Test results that should shape the real engine. Only things the code can't tell 
 - Skipping work visibly changes 0.02-0.05% of pixels. It should change none.
 - Saved machine code is run as it is, so its folder must be private to the user.
 
+## What agents get stuck on
+
+From the full record of two Haiku runs: 297 tool calls and 86 versions of the 3D scene, replayed one by one.
+
+- **Drawing isn't the slow part.** Tools took 5% to 15% of the time. The rest was the model reading, thinking and writing, so fewer and shorter turns beat faster pixels.
+- **A picture can't show what's missing.** The barn's doors were hidden inside a wall for 25 versions before a zoom showed it. A goose sat behind the barn for the last 20, and nobody noticed. A list of what can't be seen catches both at once.
+- **Why something is dark is a question for numbers.** "The geese are dark" took five more pictures and four changes. The values at one pixel answer it: inside the beam, but facing away from the light.
+- **Raw numbers don't help, named ones do.** A full grid of pixels is far longer than the picture. A line for each named thing is short, and it says what to change.
+- **Agents write their own tools when ours are missing.** The Python was almost all edits: the same small replace helper was written out 49 times. Pixel statistics were 5 calls, all in the flat round. So changing the scene is now part of the tool.
+- **Test a tool the way agents use it.** `| head -1` stopped `try.py` before it wrote its log, so tries went missing for a whole round.
+- **Every version of a run is a test case.** Replaying an agent's edits gives real, half-broken scenes to check new ideas on.
+
 ## Worth going back to
 
 - [Lightspeed](https://people.csail.mit.edu/jrk/lightspeed/lightspeed_preprint.pdf): a compiler that splits work into saved and live parts. The closest to our approach.

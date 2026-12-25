@@ -1,53 +1,161 @@
 #!/usr/bin/env python3
-"""Draw a scene and put it next to a reference picture.
+"""Change a scene, draw it, and see the result as a picture and as facts.
 
-  try.py scenes/barn.zs --ref ref.webp                      draw, compare, print the score
-  try.py ... --zoom 640,130,1070,340                        the same, for one area (in reference pixels)
-  try.py ... --views from_left from_above                   the main picture and other cameras in one sheet, no reference
-  try.py ... --picture beam                                 draw another definition from the scene
-  try.py ... --pick 100,200 500,600                   only print the reference's colours at these points
-Everything goes to --out (default: a `tries` folder next to the scene's build), newest as latest.png.
+  try.py scenes/barn.zs --ref ref.webp --out DIR    draw next to the reference. Both are remembered: later just try.py scenes/barn.zs
+  try.py scenes/barn.zs --note "..." --edit <<'END'  change the scene first, then draw. Two kinds of change, mixed freely:
+      name = ...                                       a whole definition replaces the one with that name, or is added
+      old text ==> new text                            on one line; the old text must be in the scene exactly once
+      END
+  --undo                   put the scene back to before the last --edit
+  --list [name ...]        every named thing: how much of it is seen, what hides it, where it is on screen and in the world, its colour
+  --at 200,600 roof        what is at a pixel (or on a thing): its place, colour, light values, and what blocks each light ray
+  --zoom 640,130,1070,340  a closer look at one area (reference pixels), or at a thing by name: --zoom goose
+  --views from_left ...    the main picture and other cameras in one sheet
+  --picture beam           use another definition as the picture
+  --pick 100,200 500,600   only the reference's colours at these points
 """
-import argparse, os, subprocess, sys, time
+import argparse, collections, json, os, re, signal, subprocess, sys, time
 from PIL import Image, ImageDraw
 import numpy as np
-here = os.path.dirname(os.path.abspath(__file__)); a = argparse.ArgumentParser()
-a.add_argument('scene'); a.add_argument('--ref', required=True); a.add_argument('--out', default=os.path.join(here, 'target/tries'))
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # so `| head` ends this quietly
+here = os.path.dirname(os.path.abspath(__file__)); a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+a.add_argument('scene'); a.add_argument('--ref'); a.add_argument('--out'); a.add_argument('--edit', action='store_true'); a.add_argument('--undo', action='store_true'); a.add_argument('--list', nargs='*'); a.add_argument('--at', nargs='+')
 a.add_argument('--picture', default='picture'); a.add_argument('--zoom'); a.add_argument('--views', nargs='+'); a.add_argument('--pick', nargs='+', default=[]); a.add_argument('--height', type=int, default=750); a.add_argument('--note', default='')
-o = a.parse_args(); ref = Image.open(o.ref).convert('RGB'); W, H = ref.size
+o = a.parse_args(); mind = os.path.join(here, 'target/try.json'); kept = json.load(open(mind)) if os.path.exists(mind) else {}; mine = kept.setdefault(os.path.abspath(o.scene), {})
+for k in ('ref', 'out'):
+    if getattr(o, k): mine[k] = os.path.abspath(getattr(o, k))
+    setattr(o, k, mine.get(k))
+if not o.ref: sys.exit('Say which picture to compare with, once: --ref picture.png')
+o.out = o.out or os.path.join(here, 'target/tries'); json.dump(kept, open(mind, 'w'), indent=1)
+ref = Image.open(o.ref).convert('RGB'); W, H = ref.size; os.makedirs(o.out, exist_ok=True); back = os.path.join(o.out, 'before-edit.zs')
+colour = lambda im, x, y, r=2: (lambda c: f'[{c[0]:.2f}, {c[1]:.2f}, {c[2]:.2f}]')(np.asarray(im.crop((x - r, y - r, x + r + 1, y + r + 1)), float).mean((0, 1)) / 255)
 if o.pick:
-    for p in o.pick:
-        x, y = map(int, p.split(',')); c = np.asarray(ref.crop((x - 2, y - 2, x + 3, y + 3)), float).mean((0, 1)) / 255; print(f'{x},{y}: [{c[0]:.2f}, {c[1]:.2f}, {c[2]:.2f}]')
+    for p in o.pick: x, y = map(int, p.split(',')); print(f'{x},{y}: {colour(ref, x, y)}')
     sys.exit()
-os.makedirs(o.out, exist_ok=True); box = tuple(map(int, o.zoom.split(','))) if o.zoom else (0, 0, W, H)
-h = H if o.zoom else o.height; w = round(W * h / H); raw = os.path.join(o.out, 'raw.png'); t = time.time()
-exe = os.path.join(here, 'target/release/look-spike')
+
+# ---- changing the scene
+def change(text, asked):
+    """Applies every change or none. A definition starts at the left edge and runs until the next thing that does."""
+    said, wrong, block = [], [], []; blocks = []; start = re.compile(r'([A-Za-z_]\w*) *=(?!=)')
+    for l in asked.split('\n'):
+        if '==>' in l: blocks.append(('swap', l)); block = None
+        elif start.match(l): block = [l]; blocks.append((start.match(l).group(1), block))
+        elif block is not None and blocks and (l.startswith((' ', '\t', ')', ']', '}', '|')) or not l.strip()): block.append(l)
+        elif l.startswith('#') or not l.strip(): block = None
+        else: wrong.append(f'not a definition and not `old ==> new`: {l[:80]}')
+    for name, b in blocks:
+        if name == 'swap':
+            old, new = (s.strip() for s in b.split('==>', 1)); n = text.count(old) if old else 0
+            if n != 1: wrong.append(f'the scene has this {n} times, not once: {old[:90]}'); continue
+            text = text.replace(old, new); said.append(re.sub(r'\s+', ' ', new)[:30]); continue
+        new = '\n'.join(b).rstrip(); lines = text.split('\n'); at = [i for i, l in enumerate(lines) if start.match(l) and start.match(l).group(1) == name]
+        if not at: text = text.rstrip('\n') + '\n' + new + '\n'; said.append(name + ' (new)'); continue
+        end = at[0] + 1; last = end
+        while end < len(lines) and (lines[end].startswith((' ', '\t', ')', ']', '}', '|')) or not lines[end].strip()): end += 1; last = end if lines[end - 1].strip() else last
+        text = '\n'.join(lines[:at[0]] + [new] + lines[last:]); said.append(name)
+    return text, said, wrong
+if o.undo:
+    if not os.path.exists(back): sys.exit('There is no edit to undo.')
+    now = open(o.scene).read(); open(o.scene, 'w').write(open(back).read()); open(back, 'w').write(now); print('Undone. --undo again brings the edit back.')
+if o.edit:
+    now = open(o.scene).read(); new, said, wrong = change(now, sys.stdin.read())
+    if wrong: sys.exit('NOTHING CHANGED\n' + '\n'.join(wrong))
+    open(back, 'w').write(now); open(o.scene, 'w').write(new); print('changed ' + ', '.join(said))
+
+# ---- running the engine
+exe = os.path.join(here, 'target/release/look-spike'); raw = os.path.join(o.out, 'raw.png'); size = lambda h: (round(W * h / H), h)
+def run(*more, size, out=None): return subprocess.Popen([exe, o.scene, '--size', f'{size[0]}x{size[1]}', '--quiet', *(['--out', out] if out else []), *more], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+def wait(p, what=''):
+    try: said, wrong = p.communicate(timeout=120)
+    except subprocess.TimeoutExpired: p.kill(); sys.exit('STOPPED: over 2 minutes. Something in the scene is far too costly.')
+    if p.returncode: sys.exit(f'DID NOT DRAW {what}\n' + wrong.strip()[-1500:])
+    return said
+def facts(what, h=750): return json.loads(wait(run('--picture', o.picture, '--ask', what, size=size(h))))
+def under(things, k): return [i for i in range(len(things)) if k in chain(things, i)]
+def chain(things, i):
+    r = [i]
+    while things[r[-1]]['up'] is not None: r.append(things[r[-1]]['up'])
+    return r
+def find(things, name):
+    got = [i for i, t in enumerate(things) if t['name'] == name] or [i for i, t in enumerate(things) if re.sub(r' \d+$', '', t['name']) == name]
+    if not got: sys.exit(f'Nothing in the 3D world is called `{name}`. There is: ' + ', '.join(sorted({re.sub(r" \d+$", "", t["name"]) for t in things})))
+    return got
+def trouble(t):
+    if t['hole'] or not t['points'] or t['seen'] is None: return None
+    if t['cut'] and .03 <= t['cut'][1] < .97 and t['cut'][0] != 'the world': return f"{t['cut'][1]:.0%} of it is cut away by `{t['cut'][0]}`"
+    if t['in_view'] < .05: return 'outside the picture'
+    if t['seen'] < .1: return 'hidden' + (' behind ' + ' and '.join(b[0] for b in t['blocked']) if t['blocked'] else '')
+def box(t, k):  # on screen, in reference pixels
+    return [round(v * k) for v in t['screen']] if t['screen'] else None
+
+if o.at:
+    j = facts('all'); k = W / j['size'][0]; T = j['things']; gw, gh = j['grid']; spots = []
+    for p in o.at:
+        if re.fullmatch(r'\d+,\d+', p): spots.append((p, *map(int, p.split(',')))); continue
+        for i in find(T, p)[:4]:
+            mine_ = set(under(T, i)); c = [(n % gw, n // gw) for n, v in enumerate(j['ids']) if v in mine_]
+            if not c: print(f"{T[i]['name']}: not seen. {trouble(T[i]) or 'Too small, or something is in front'}"); continue
+            m = np.median(np.array(c), 0); x, y = min(c, key=lambda q: (q[0] - m[0]) ** 2 + (q[1] - m[1]) ** 2); spots.append((T[i]['name'], round((x + .5) * j['step'] * k), round((y + .5) * j['step'] * k)))
+    whole = os.path.join(o.out, 'at.png'); d = run('--picture', o.picture, size=size(750), out=whole)
+    if not spots: wait(d); sys.exit()
+    q = facts(';'.join(f'{x / k},{y / k}' for _, x, y in spots)); wait(d); im = Image.open(whole).convert('RGB').resize((W, H)); num = lambda v: '[' + ', '.join(f'{x:.2f}' for x in v) + ']' if len(v) > 1 else f'{v[0]:.3g}'
+    for (name, x, y), p in zip(spots, q['points']):
+        print(f"{x},{y}: " + (f"{p['thing'] or 'an unnamed part'}\n  {p['t']:.1f} away, at {num(p['at'])}, facing {num(p['facing'])}" if p['hit'] else 'nothing but sky') + f"\n  drawn {colour(im, x, y)}, reference {colour(ref, x, y)}")
+        for r in p['rays']: print(f"  ray `{r['name']}`: " + (f"BLOCKED after {r['t']:.2f} of {r['far']:.2f} by {r['thing'].split(' > ')[-1] or 'something'}" if r['hit'] else f"clear for {r['far']:.2f}" + (f", closeness {r['near']:.2f}" if r['near'] < .995 else '')))
+        if p['values']: print('  ' + ', '.join(f'{n} {num(v)}' for n, v in p['values']))
+    sys.exit()
+if o.list is not None:
+    d = run('--picture', o.picture, size=size(750), out=raw); j = facts('all'); wait(d); T = j['things']; k = W / j['size'][0]; ids = np.array(j['ids']).reshape(j['grid'][::-1]); im = np.asarray(Image.open(raw).convert('RGB').resize(tuple(j['grid']), Image.BOX), float) / 255
+    keep = set(range(len(T))) if not o.list else {q for n in o.list for i in find(T, n) for q in under(T, i)}
+    print('thing (indented: inside the one above): share of it seen; box on screen x, y; box in the world x, y, z; share of picture; colour as drawn; work (operations)')
+    for i, t in enumerate(T):
+        if i not in keep or (t['hole'] and not o.list): continue
+        m = np.isin(ids, under(T, i)); c = im[m].mean(0) if m.any() else None; b = box(t, k); span = lambda a: f"{'..' if t['lo'][a] is None else round(t['lo'][a], 1)} to {'..' if t['hi'][a] is None else round(t['hi'][a], 1)}"
+        line = '  ' * t['depth'] + t['name'] + ': ' + ('a hole' if t['hole'] else f"{t['seen']:.0%} seen" if t['points'] else 'endless' if None in t['lo'] + t['hi'] else 'very thin')
+        if b: line += f"; x {b[0]} to {b[2]}, y {b[1]} to {b[3]}"
+        line += f"; world {span(0)}, {span(1)}, {span(2)}" + (f"; {m.mean():.1%}; [{c[0]:.2f}, {c[1]:.2f}, {c[2]:.2f}]" if c is not None else '') + f"; {t['ops']}"
+        print(line + (f"  <- {trouble(t)}" if trouble(t) else ''))
+    sys.exit()
+
+t = time.time()
 if o.views:
     ims = []
-    for v in [o.picture] + o.views:
-        r = subprocess.run([exe, o.scene, '--picture', v, '--size', '560x700', '--out', raw], capture_output=True, text=True, timeout=120)
-        if r.returncode: sys.exit(f'DID NOT DRAW {v}\n' + r.stderr[-1500:])
-        ims.append(Image.open(raw).convert('RGB'))
+    for v in [o.picture] + o.views: wait(run('--picture', v, size=(560, 700), out=raw), v); ims.append(Image.open(raw).convert('RGB'))
     sheet = Image.new('RGB', (570 * min(len(ims), 3), 710 * -(-len(ims) // 3)), 'white')
     for i, im in enumerate(ims): sheet.paste(im, (570 * (i % 3), 710 * (i // 3)))
     sheet.save(os.path.join(o.out, 'views.png')); print(f"drew {len(ims)} views in {(time.time() - t) * 1000:.0f} ms. Look at {os.path.join(o.out, 'views.png')}"); sys.exit()
-try: r = subprocess.run([exe, o.scene, '--picture', o.picture, '--size', f'{w}x{h}', '--out', raw], capture_output=True, text=True, timeout=120)
-except subprocess.TimeoutExpired: sys.exit('STOPPED: over 2 minutes. Something in the scene is far too costly.')
-took = time.time() - t
-if r.returncode: sys.exit('DID NOT DRAW\n' + r.stderr[-1500:])
+area = (0, 0, W, H)
+if o.zoom and re.fullmatch(r'\d+(,\d+){3}', o.zoom): area = tuple(map(int, o.zoom.split(',')))
+elif o.zoom:
+    j = facts('all'); b = [box(j['things'][i], W / j['size'][0]) for i in find(j['things'], o.zoom)]; b = [x for x in b if x]
+    if not b: sys.exit(f'{o.zoom} is endless or not in front of the camera, so there is nothing to zoom to')
+    b = (min(x[0] for x in b), min(x[1] for x in b), max(x[2] for x in b), max(x[3] for x in b)); m = max(b[2] - b[0], b[3] - b[1], 60) // 5; area = (max(b[0] - m, 0), max(b[1] - m, 0), min(b[2] + m, W), min(b[3] + m, H))
+    if area[2] - area[0] < 20 or area[3] - area[1] < 20: sys.exit(f'{o.zoom} is outside the picture')
+h = H if o.zoom else o.height; w = round(W * h / H); draw = run('--picture', o.picture, size=(w, h), out=raw); look = o.picture == 'picture' and not o.zoom; ask = run('--picture', o.picture, '--ask', 'all', size=size(750)) if look else None
+wait(draw); took = time.time() - t
 log = os.path.join(o.out, 'log.tsv'); n = sum(1 for _ in open(log)) + 1 if os.path.exists(log) else 1
 ours = Image.open(raw).convert('RGB').resize((W, H), Image.LANCZOS); small = (W // 10, H // 10)
 d = np.abs(np.asarray(ref.resize(small, Image.BOX), float) - np.asarray(ours.resize(small, Image.BOX), float)).mean(2) / 255
-A, B = ref.crop(box), ours.crop(box); s = min(900 / A.height, 800 / A.width); size = (round(A.width * s), round(A.height * s)); both = Image.new('RGB', (size[0] * 2 + 10, size[1] + 22), 'white')
-both.paste(A.resize(size, Image.LANCZOS), (0, 22)); both.paste(B.resize(size, Image.LANCZOS), (size[0] + 10, 22)); g = ImageDraw.Draw(both); g.text((4, 5), 'REFERENCE', 'black'); g.text((size[0] + 14, 5), f'OURS, try {n}', 'black')
-step = next(k for k in (5, 10, 20, 25, 50, 100, 200) if (box[2] - box[0]) / k <= 9 or k == 200)  # rulers, in reference pixels
-for left in (0, size[0] + 10):
-    for v in range(-(-box[0] // step) * step, box[2], step): x = left + (v - box[0]) * s; g.line((x, 22, x, 30), 'white'); g.text((x + 2, 22), str(v), 'white', stroke_width=1, stroke_fill='black')
-    for v in range(-(-box[1] // step) * step, box[3], step): y = 22 + (v - box[1]) * s; g.line((left, y, left + 8, y), 'white'); g.text((left + 2, y), str(v), 'white', stroke_width=1, stroke_fill='black')
-f = os.path.join(o.out, f'try-{n:04}.png'); both.save(f); both.save(os.path.join(o.out, 'latest.png'))
-if o.picture == 'picture' and not o.zoom: ours.save(os.path.join(o.out, 'whole.png'))
-print(f'try {n}: drew {w}x{h} in {took * 1000:.0f} ms. Look at {f}')
-if o.picture == 'picture':
-    print(f'average difference {d.mean() * 100:.2f}% (0 is identical)'); cells = [(d[j * 25:(j + 1) * 25, i * 24:(i + 1) * 24].mean(), i, j) for i in range(5) for j in range(6)]
-    for v, i, j in sorted(cells)[::-1][:4]: print(f'  worst area {i * 240},{j * 250},{i * 240 + 240},{j * 250 + 250}: {v * 100:.1f}%')
 open(log, 'a').write(f'{n}\t{time.time():.0f}\t{took * 1000:.0f}\t{d.mean() * 100:.3f}\t{o.picture}\t{o.zoom or ""}\t{o.note}\n')
+A, B = ref.crop(area), ours.crop(area); s = min(900 / A.height, 800 / A.width); big = (round(A.width * s), round(A.height * s)); both = Image.new('RGB', (big[0] * 2 + 10, big[1] + 22), 'white')
+both.paste(A.resize(big, Image.LANCZOS), (0, 22)); both.paste(B.resize(big, Image.LANCZOS), (big[0] + 10, 22)); g = ImageDraw.Draw(both); g.text((4, 5), 'REFERENCE', 'black'); g.text((big[0] + 14, 5), f'OURS, try {n}', 'black')
+step = next(k for k in (5, 10, 20, 25, 50, 100, 200) if (area[2] - area[0]) / k <= 9 or k == 200)  # rulers, in reference pixels
+for left in (0, big[0] + 10):
+    for v in range(-(-area[0] // step) * step, area[2], step): x = left + (v - area[0]) * s; g.line((x, 22, x, 30), 'white'); g.text((x + 2, 22), str(v), 'white', stroke_width=1, stroke_fill='black')
+    for v in range(-(-area[1] // step) * step, area[3], step): y = 22 + (v - area[1]) * s; g.line((left, y, left + 8, y), 'white'); g.text((left + 2, y), str(v), 'white', stroke_width=1, stroke_fill='black')
+f = os.path.join(o.out, f'try-{n:04}.png'); both.save(f); both.save(os.path.join(o.out, 'latest.png'))
+print(f'try {n}: drew {w}x{h} in {took * 1000:.0f} ms. Look at {f}')
+if look:
+    ours.save(os.path.join(o.out, 'whole.png')); print(f'average difference from the reference {d.mean() * 100:.2f}%')
+    # what a picture doesn't tell: things that are there but can't be seen. Only what is new since the last try
+    said, _ = ask.communicate(); T = json.loads(said)['things'] if ask.returncode == 0 else []; now = {}
+    for i, q in enumerate(T):
+        w_ = trouble(q)
+        if w_ and not any(T[u]['name'] in now for u in chain(T, i)[1:]): now[q['name']] = w_
+    was = mine.get('trouble', {}); kind = lambda s: re.sub(r'\d+%', '', s or ''); new = {k: v for k, v in now.items() if kind(was.get(k)) != kind(v)}; mine['trouble'] = now; json.dump(kept, open(mind, 'w'), indent=1)
+    size_of = {q['name']: q['ops'] for q in T}; new = dict(sorted(new.items(), key=lambda x: -size_of[x[0]]))  # the most work wasted comes first
+    for k, v in list(new.items())[:5]: print(f'  can\'t be seen: {k}, {v}')
+    if len(new) > 5: print(f'  and {len(new) - 5} more')
+    if len(now) > len(new): print(f'  {len(now) - len(new)} as before (--list shows all)')
+    for k in was:
+        if k not in now and any(q['name'] == k for q in T): print(f'  seen again: {k}')

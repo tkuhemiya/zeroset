@@ -62,10 +62,11 @@ Here y goes up. A shape takes a 3D point and gives a distance. `paint` gives it 
 - **Placing:** `move([x, y, z])`, `spin(angle)` around y, `tilt(angle)` around z, `nod(angle)` around x, `grown(size)`, or `scaled(size)` for painted things, `mirrored` (a copy on both sides of x = 0).
 - **Looks:** a look is a function of `at`, which has the position `at.p` and the direction the surface faces `at.n`. So `at => matte(mix(a, b, grain(0.2)(at.p.xy)))(at)` paints a texture. `glowing(at => color)` gives off light. A painted group can be moved as one thing.
 - **Light in the air:** `shaft(tip, wide, bottom, thick)(ray, depth)` is a beam that widens downwards. `scenes/barn.zs` shows how.
+- **A light needs a clear path.** If you aim shadow rays at a lamp, aim at a point outside the solid lamp, or the lamp blocks its own light.
 - **Glowing dust, sparks, fireflies:** `specks(count, i => { at, r })(ray, depth)` adds them up as light. Never build them as tiny balls: that made one scene three times slower.
 - **From the world back to a turned thing,** as a look sometimes needs: after `spin(angle) |> move(at)`, the thing's own point is `turn(angle, (p - at).xz)`, with the same sign.
 - **Colours are light, not screen colours.** `film` brightens dark values a lot: 0.05 is already a visible blue. A glow above 1 blooms and turns white.
-- **Speed:** wrap a big group in `within(box)`, or `within_d(box)` if unpainted, with a simple shape that surrounds it. Far rays then skip the group. **Anything outside the box disappears without a warning,** so check all cameras.
+- **Speed:** wrap a big group in `within(box)`, or `within_d(box)` if unpainted, with a simple shape that surrounds it. Far rays then skip the group. Anything outside the box disappears. `try.py` says so when it happens.
 - **Limits:** a world can join 128 painted parts. Fewer is faster, so give things of one colour one `paint`. For a row of posts, use `p => fold(12, 99, (d, i) => min(d, post(p - [i, 0, 0])))`.
 - **Steps look torn or have holes?** The shape's distance is too big somewhere. That happens with shapes stretched by your own math, and with noise added to a distance. Multiply the distance by 0.5 or so.
 
@@ -90,8 +91,27 @@ picture = painting |> (p => store(p, { smooth: 6 })) |> (p => xy => screen(p(xy)
 
 ## Trying it
 
+One command changes the scene, draws it, and says what a picture can't show:
+
 ```bash
-python3 try.py scenes/barn.zs --ref reference.webp --note "what I changed"
+python3 try.py scenes/barn.zs --note "lower the barn, warmer lamp" --edit <<'END'
+barn_at = [-3, 0, 1]
+lamp = matte([0.1, 0.1, 0.1])
+  |> glowing(at => [1, 0.7, 0.3])
+move([8, 0.4, 7]) ==> move([9, 0.4, 7])
+END
 ```
 
-It draws the scene beside the reference, prints an average difference, and names the areas that differ most. `--zoom left,top,right,bottom` looks closely at one area. The rulers on the edges are in reference pixels, so read positions off them. `--pick x,y x,y ...` prints reference colours. `--picture name` draws another definition. `--views from_left from_above` puts the main picture and other cameras in one sheet, to check that things are solid and in the right place.
+- **Changing:** a whole definition replaces the one with that name, or is added. For a small change inside a long definition, write `old text ==> new text` on one line. If any change doesn't fit, none is made and every reason is listed. `--undo` goes back one edit. There's no need for a script of your own.
+- **The first time,** add `--ref reference.webp --out folder`. Both are remembered.
+- **`can't be seen: ...`** names things that are hidden, outside the picture, or cut away by a surrounding box. Some are meant to be, like the back of a barn. If one isn't, fix it now, because it won't show in the picture.
+
+Ask for facts before you guess from a picture:
+
+- **Why is it dark, or the wrong colour?** `--at goose_body` or `--at 640,300`. It says what is there, which way it faces, every `let` value from your light and looks that counted there, and whether each light ray got through or what blocked it.
+- **Where is it, how big is it, what hides it?** `--list goose saucer`, or `--list` for everything. Places are given on screen (reference pixels) and in the world.
+- **A closer look:** `--zoom goose_body` finds the thing by itself. `--zoom left,top,right,bottom` takes an area.
+- **Its shape from all sides:** `--picture name` with `clay(shape, sides(...))`. `--views from_left from_above` shows other cameras.
+- **Reference colours:** `--pick x,y x,y`.
+
+Pictures are for judging how it looks. Facts are for finding out where things are and why light does what it does. Names come from your definitions, so give things names worth reading.

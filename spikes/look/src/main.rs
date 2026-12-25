@@ -1,5 +1,5 @@
 #![feature(portable_simd)]
-mod facts; mod graph; mod jit; mod lang; mod plan; mod region; mod png_out; mod run; mod snap; mod store;
+mod ask; mod facts; mod graph; mod jit; mod lang; mod plan; mod region; mod png_out; mod run; mod snap; mod store;
 use std::{sync::{Mutex, atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed}}, time::Instant};
 #[derive(Clone, Copy)] struct Out(*mut f32); unsafe impl Sync for Out {} unsafe impl Send for Out {}
 struct Pics(Vec<*const f32>); unsafe impl Sync for Pics {}
@@ -12,7 +12,14 @@ fn main() {
     let threads: usize = opt("--threads", "0").parse().unwrap(); let threads = if threads == 0 { std::thread::available_parallelism().unwrap().get() } else { threads }; let runs: usize = opt("--runs", "1").parse().unwrap(); let quiet = a.iter().any(|x| x == "--quiet"); let far: f32 = opt("--world", "200").parse().unwrap();
     let save = a.iter().position(|x| x == "--save").map(|i| a[i + 1].clone()); if let Some(d) = &save { std::fs::create_dir_all(d).unwrap() }
     #[allow(clippy::type_complexity)] let args = (a[0].clone(), opt("--out", "out.png"), opt("--picture", "picture"), opt("--time", "0").parse::<f32>().unwrap());
-    std::thread::Builder::new().stack_size(256 << 20).spawn(move || for i in 0..runs { if let Err(e) = draw(&args.0, &args.1, &args.2, args.3, (w, h), threads, quiet || i + 1 < runs, far, save.as_deref()) { eprintln!("{}", e.replace("line 1000", "library line ")); std::process::exit(1) } }).unwrap().join().unwrap();
+    let question = a.iter().position(|x| x == "--ask").map(|i| a[i + 1].clone());
+    std::thread::Builder::new().stack_size(256 << 20).spawn(move || if let Some(q) = question { if let Err(e) = ask(&args.0, &args.2, args.3, (w, h), threads, &q) { eprintln!("{}", e.replace("line 1000", "library line ")); std::process::exit(1) } } else { for i in 0..runs { if let Err(e) = draw(&args.0, &args.1, &args.2, args.3, (w, h), threads, quiet || i + 1 < runs, far, save.as_deref()) { eprintln!("{}", e.replace("line 1000", "library line ")); std::process::exit(1) } } }).unwrap().join().unwrap();
+}
+/// Print facts about a scene: `--ask` takes pixels as x,y;x,y or `all` for every named thing.
+fn ask(file: &str, name: &str, time: f32, size: (usize, usize), threads: usize, what: &str) -> Result<(), String> {
+    store::start(None); let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?; let mut l = lang::Lang::new(size, time); l.ask = true; l.load("lib.zs", include_str!("../scenes/lib.zs"))?; l.load(file, &text)?;
+    l.own_lets = text.split("let ").skip(1).map(|s| s.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect()).collect(); l.run(name)?;
+    let points: Vec<[f32; 2]> = what.split(';').filter_map(|p| p.split_once(',')).filter_map(|(x, y)| Some([x.trim().parse().ok()?, y.trim().parse().ok()?])).collect(); println!("{}", ask::report(&mut l, size, &points, what.contains("all"), threads)?); Ok(())
 }
 fn draw(file: &str, out: &str, name: &str, time: f32, size: (usize, usize), threads: usize, quiet: bool, world: f32, save: Option<&str>) -> Result<(), String> {
     let t0 = Instant::now(); let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3; let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?; let lib = include_str!("../scenes/lib.zs");
