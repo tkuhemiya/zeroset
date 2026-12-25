@@ -13,6 +13,8 @@ RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C target-cpu=x86-64-v3" cargo run --release -- sce
 - `--save <folder>` keeps work between runs. Use a private folder, because it holds machine code that gets run.
 - `BRUTE=1` draws the slow reference picture, and `CHECK=1` tests the region programs.
 
+[`look/GUIDE.md`](look/GUIDE.md) explains the language. `look/try.py` draws a scene next to a reference picture and shows where they differ. It needs Python with Pillow and NumPy.
+
 `render/` is an older garage renderer with hand-written shapes, kept for its video tests. `e2e.sh` renders and encodes a clip and needs `SvtAv1EncApp` (4.3.0). `flicker.py` compares two clips.
 
 `mathc/` is the first test of compiling plain math.
