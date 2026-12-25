@@ -119,6 +119,66 @@ bump = (x, wide) => let q = max(1 - (x / wide)^2, 0) q * q
 hull = (from, to, top, bottom, side, round = 0.1) => p => let z = abs(p.z) let m = soft_max(round)
   m(m(p.y - top(p.x, z), bottom(p.x, z) - p.y), m(z - side(p.x, p.y), max(from - p.x, p.x - to)))
 
+# ---- limbs: necks, tails, horns, fingers, legs, roots, branches, hair
+# a smooth tube through a few points [x, y, z, r], where r is how thick it is there. It passes a little inside the corners
+limb = points => known(p => along(points)(p).d, { steep: 1 })
+# where p is beside such a tube: d, the distance to its skin; long, how far along from the first point; t, the same from 0 to 1;
+# r, how thick it is there; dir, which way it runs; out, the direction from its middle to p
+along = points => p =>
+  let s = bends(points, { d: 99999, long: 0, r: 0, dir: [1, 0, 0], off: [0, 1, 0], sum: 0, slow: 1 }, (s, a, b, c) =>
+    let far = piece(p, a, b, c) let near = far.d < s.d
+    { d: if near then far.d else s.d, long: if near then s.sum + far.long else s.long, r: if near then far.r else s.r, dir: if near then far.dir else s.dir
+    , off: if near then far.off else s.off, sum: s.sum + far.all, slow: min(s.slow, far.slow) })
+  { d: s.d * s.slow, long: s.long, t: s.long / s.sum, r: s.r, dir: normalize(s.dir), out: normalize(s.off) }
+# each inner point bends one piece, which runs from halfway to its neighbour before to halfway to the one after. f(state, from, bend, to)
+bends = (points, start, f) =>
+  let count = fold(points, 0, (n, q) => n + 1)
+  let first = fold(points, { p: [0, 0, 0, 0], new: 1 }, (s, q) => if s.new > 0.5 then { p: q, new: 0 } else s).p
+  fold(points, { i: 0, a: first, b: first, s: start }, (o, c) =>
+    let from = if o.i < 2.5 then o.a else (o.a + o.b) / 2
+    let to = if o.i > count - 1.5 then c else (o.b + c) / 2
+    let s = if count < 2.5 then (if o.i > 0.5 then f(o.s, o.b, (o.b + c) / 2, c) else o.s) else if o.i > 1.5 then f(o.s, from, o.b, to) else o.s
+    { i: o.i + 1, a: o.b, b: c, s }).s
+# one bent piece: a + 2 t u + t^2 v. The nearest place is found by three steps from where it would be on a straight one
+piece = (p, a, b, c) =>
+  let u = b.xyz - a.xyz let v = a.xyz - 2 * b.xyz + c.xyz let q = p - a.xyz let w = c.xyz - a.xyz
+  let uu = dot(u, u) let uv = dot(u, v) let vv = dot(v, v) let qu = dot(q, u) let qv = dot(q, v)
+  let t = fold(3, clamp(dot(q, w) / max(dot(w, w), 0.000001)), (t, i) =>
+    let fast = uu + t * (2 * uv + t * vv)
+    clamp(t + (qu + t * (qv - 2 * uu - t * (3 * uv + t * vv))) / max(2 * fast - qv + t * (2 * uv + t * vv), fast, 0.000001)))
+  let off = q - t * (2 * u + t * v) let r = a.w + t * (2 * (b.w - a.w) + t * (a.w - 2 * b.w + c.w))
+  let all = length_of(a, b, c)
+  let thin = max(abs(b.w - a.w) / max(length(u), 0.000001), abs(c.w - b.w) / max(length(c.xyz - b.xyz), 0.000001))
+  { d: length(off) - r, long: t * all, all, r, dir: u + t * v, off, slow: 1 / sqrt(1 + thin * thin) }
+# a place on such a curve, t from 0 to 1: { at, r, dir }
+spot = (points, t) =>
+  let total = bends(points, 0, (n, a, b, c) => n + length_of(a, b, c))
+  let s = bends(points, { at: [0, 0, 0, 0], dir: [1, 0, 0], sum: 0 }, (s, a, b, c) =>
+    let all = length_of(a, b, c) let k = clamp((t * total - s.sum) / all)
+    if t * total >= s.sum - 0.0001 then { at: a + k * (2 * (b - a) + k * (a - 2 * b + c)), dir: (b.xyz - a.xyz) * (1 - k) + (c.xyz - b.xyz) * k, sum: s.sum + all } else { ...s, sum: s.sum + all })
+  { at: s.at.xyz, r: s.at.w, dir: normalize(s.dir) }
+length_of = (a, b, c) => (length(c.xyz - a.xyz) + length(b.xyz - a.xyz) + length(c.xyz - b.xyz)) / 2
+# put a shape on such a curve. In the shape x runs along the curve, y points away from it towards `up`, and [0, 0, 0] is its middle
+fixed = (points, t, up = [0, 1, 0]) => shape =>
+  let s = spot(points, t) let z = normalize(cross(s.dir, up)) let y = cross(z, s.dir)
+  p => let q = p - s.at shape([dot(q, s.dir), dot(q, y), dot(q, z)])
+# many of them in a row: spines, ribs, teeth, chain links, posts. make(i, r) gives number i, where the curve is r thick
+strung = (points, count, make, up = [0, 1, 0], from = 0, to = 1) => p =>
+  fold(count, 99999, (d, i) => let t = from + (to - from) * (i + 0.5) / count min(d, (make(i, spot(points, t).r) |> fixed(points, t, up))(p)))
+# a thin skin hung between three points: wings, sails, cloaks, leaves, webbed feet. `sag` lets its middle hang to one side,
+# and `hollow` curves the edge between b and c in towards a
+sheet = (a, b, c, thick = 0.02, sag = 0, hollow = 0) =>
+  let flat = cross(b - a, c - a) let n = normalize(flat) let area = max(length(flat), 0.000001)
+  let edge = (from, to) => { n: normalize(cross(to - from, n)), high: area / max(length(to - from), 0.000001) }
+  let ea = edge(b, c) let eb = edge(c, a) let ec = edge(a, b)
+  let least = min(ea.high, eb.high, ec.high)
+  known(p =>
+    let x = dot(p - b, ea.n) let y = dot(p - c, eb.n) let z = dot(p - a, ec.n)
+    let wa = clamp(-x / ea.high) let wb = clamp(-y / eb.high) let wc = clamp(-z / ec.high)
+    let up = dot(p - a, n) - sag * min(27 * wa * wb * wc, 1)
+    let side = max(max(x + hollow * 4 * wb * wc, y), z)
+    (length([max(side, 0), up]) - thick) / sqrt(1 + (5 * sag / least)^2 + (3 * hollow / least)^2), { steep: 1 })
+
 # ---- surfaces: a distance plus what it looks like. A look takes { p, n } and gives a record
 # `at.own` is the same point before the thing was moved and turned, and `at.shape` the thing itself, so marks stay on it
 paint = look => shape => p => { d: shape(p), look: at => look({ ...at, own: p, shape }) }

@@ -10,6 +10,7 @@ name = value                          a definition starts at the left edge; its 
 let x = 3 x * 2                       a local name, then the result. No `return`
 if a < b and not c then 1 else 0      always needs `else`. Both sides must have the same form
 [1, 2, 3]   v.x   v.xy   c.rgb        lists; math works on each number: [1, 2] * 3 + [0, 1]
+[...v, 4]                             a list with more added
 "OPEN"                                a list of letter codes, for `letters`
 { d: 1, color }   r.d   { ...r, d: 2 }    records
 p |> f(2)                             the same as f(2)(p). Lines may start with |>
@@ -58,10 +59,10 @@ picture = painted(canvas
 
 Here y goes up. A shape takes a 3D point and gives a distance. `paint` gives it a look, and `join` puts painted shapes together. `scenes/islands.zs` is a full example with fog, glow, water and trees.
 
-- **Shapes:** `ball(r)`, `egg([x, y, z])`, `block([x, y, z], round)`, `rod(r, h)`, `ring(big, r)`, `coil(r, thick, gap, turns)` for springs and wire, and `line(a, b, r)` and `path(points, r)` with 3D points. Sizes are from the middle, so `block([1, 1, 1])` is 2 wide, and `round` is added on the outside.
+- **Shapes:** `limb` for anything that grows (see below), `ball(r)`, `egg([x, y, z])`, `block([x, y, z], round)`, `rod(r, h)`, `ring(big, r)`, `coil(r, thick, gap, turns)` for springs and wire, and `line(a, b, r)` and `path(points, r)` with 3D points. Sizes are from the middle, so `block([1, 1, 1])` is 2 wide, and `round` is added on the outside.
 - **From flat shapes:** `extrude(flat, half_depth, round)` pushes a flat shape such as `polygon` out along z. `lathe(flat)` spins it around the y axis, with x as the distance from the axis.
 - **Combining:** `a |> blend(k, b)` melts two shapes together, which suits bodies and necks. `cut(b)` takes one away. `any([shapes])` puts unpainted shapes together.
-- **Placing:** `move([x, y, z])`, `spin(angle)` around y, `tilt(angle)` around z, `nod(angle)` around x, `grown(size)`, or `scaled(size)` for painted things, `mirrored` (a copy on both sides of x = 0).
+- **Placing:** `move([x, y, z])`, `spin(angle)` around y (its x side swings away from you), `tilt(angle)` around z (its x side goes down), `nod(angle)` around x (its top leans away from you), one after the other, `grown(size)`, or `scaled(size)` for painted things, `mirrored` (a copy on both sides of x = 0).
 - **Looks:** a look is a function of `at`, which has the position `at.p` the direction the surface faces `at.n`, and the direction of the ray that found it `at.dir`. So `at => matte(mix(a, b, grain(0.2)(at.p.xy)))(at)` paints a texture. `glowing(at => color)` gives off light. A painted group can be moved as one thing.
 - **Windows, stickers, letters, stripes: `stamp`.** Draw them as flat shapes and put them on a look, one after the other. Don't test positions with `if` inside a look. `from` is the side they are seen from, `[0, 0, 1]` if you leave it out, and each mark has a look of its own.
 
@@ -131,6 +132,33 @@ picture = clay(hull_shape |> cut(arch), sides([0, 0.6, 0], 2.2))
 - **Name what several parts share,** like the middle of a wheel, and use the name in the wheel, its arch and its rim.
 - Get the body right in grey first: `--picture` with `clay(body, sides(at, size))`.
 - `scenes/carrera.zs` is a full example, with glossy paint under studio lamps.
+
+### Creatures and plants: necks, horns, wings, roots, cloth
+
+Never build these from balls, `line` and `path`: they look like sausages. A `limb` is one smooth tube through a few points `[x, y, z, r]`, where `r` is how thick it is there.
+
+```scene
+neck = [[0, 0, 0, 0.5], [1, 0.5, 0, 0.4], [1.3, 1.7, 0, 0.17], [0.7, 2.4, 0, 0.14], [1.2, 3.1, 0, 0.2], [1.9, 3, 0, 0.12], [2.9, 2.6, 0, 0.01]]
+tail_line = [[0, 0, 0, 0.5], [-1.2, 0.1, 0, 0.42], [-2.4, -0.5, 0.2, 0.2], [-3.6, 0.2, 0.7, 0.02]]
+crest = strung(neck, 18, (i, r) => limb([[0, r * 0.8, 0, 0.05], [-0.03, r + 0.12, 0, 0.03], [-0.1, r + 0.3, 0, 0.003]]), [-1, 0.6, 0], 0.15, 0.75)
+wrist = [-0.4, 1.9, 1.5]
+tips = [[0.4, 3.4, 3.2], [-1.4, 2.4, 3.8], [-2.6, 1.0, 2.8], [-2.2, 0.1, 0.8]]
+finger = tip => limb([[...wrist, 0.07], [...((wrist + tip) / 2 + [0, 0.25, 0]), 0.05], [...tip, 0.01]])
+web = (a, b) => sheet(wrist, a, b, 0.012, -0.15, 0.6)
+half_wing = any([limb([[0.2, 0.3, 0.2, 0.2], [0.3, 1.4, 0.8, 0.12], [...wrist, 0.09]])
+  , finger(tips.x), finger(tips.y), finger(tips.z), finger(tips.w), web(tips.x, tips.y), web(tips.y, tips.z), web(tips.z, tips.w)])
+wings = p => half_wing([p.x, p.y, abs(p.z)])
+bird = any([limb(neck), limb(tail_line), crest, wings])
+picture = clay(bird, sides([-0.4, 1.4, 0], 3.6))
+```
+
+- **`limb(points)`**: four to seven points are enough for a neck. End with a tiny `r` for a point: horns, claws, tails, tips. `[...tip, 0.01]` adds a thickness to a point you already have.
+- **`sheet(a, b, c, thick, sag, hollow)`** hangs a thin skin between three points. `sag` lets the middle hang to one side, and `hollow` curves the edge from `b` to `c` inwards. A wing is a wrist, a few finger tips, a `limb` to each and a `sheet` between neighbours. Cloaks, sails, webs and leaves work the same way.
+- **`strung(points, count, make, up, from, to)`** puts things in a row along the same points: spines, ribs, teeth, rings. `make(i, r)` gives number `i`, and `r` is how thick the limb is there. Inside it, x runs along the limb and y points out towards `up`. Each can differ, such as `0.5 + 0.5 * hash2([i, 0]).x` for uneven teeth.
+- **`shape |> fixed(points, t, up)`** puts one thing on a limb, `t` from 0 to 1. `spot(points, t)` gives the place itself: `{ at, r, dir }`.
+- **Marks that follow a limb:** `let on = along(points)(at.own)` gives `on.long` (how far along), `on.r`, `on.dir` (which way it runs) and `on.out` (which way this point faces). `fract(on.long / 0.1)` makes rings, and `on.out.y > 0.6` is the back.
+- **Melt limbs into a body** with `blend(0.1, ...)`, so that they grow out of it.
+- **Give a body its bones first:** name the shoulder, wrist, hip and jaw as points, and build every part from those names. Then moving one point moves everything that hangs on it.
 
 ### Drawn with ink
 

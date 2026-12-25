@@ -108,3 +108,13 @@ A fresh small model, the same picture, 82 tries. Its car was still rough, but on
 - **An error that named the symptom.** A camera given as a picture was told "this gives 6 values". It now says that it is a camera and how to use it.
 - **It had to read the library to learn what helpers take.** `--print name` now shows a definition with its comment.
 - **A distance that changes too fast still tears.** The first `coil` was wrong near its middle, and `check.py` caught it. `scenes/checks/marks.zs` keeps watch.
+
+## Knight and dragon, round one: what the language lacked
+
+A fresh small model, no reference, 30 tries. The dragon was made of sausages.
+
+- **No tapering tube along a curve.** Necks, horns, tails, legs and fingers all need one, and only straight pieces of constant width existed. `limb` is a smooth tube through points that each have their own thickness.
+- **No thin skin between points,** so a wing was one flat board. `sheet` hangs between three points, and can sag.
+- **Rows of things along a curve: place each copy, don't fold space.** Folding space around the curve tore and took 46 s. Working out each place before drawing is exact, and a creature with 18 spines and two wings draws in 64 ms at 1600x900.
+- **`[...point, r]` is what one writes without thinking.** Records had `...` and lists didn't. Now both do.
+- **A minimum number of tries becomes the number of tries.** Give a checklist instead.

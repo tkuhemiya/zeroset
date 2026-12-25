@@ -30,8 +30,9 @@ a.add_argument('--picture', default='picture'); a.add_argument('--zoom'); a.add_
 o = a.parse_args(); mind = os.path.join(here, 'target/try.json'); kept = json.load(open(mind)) if os.path.exists(mind) else {}; mine = kept.setdefault(os.path.abspath(o.scene), {})
 if o.shape and not o.ref: mine.pop('ref', None)  # back to a design of your own
 for k in ('ref', 'out', 'shape'):
-    if getattr(o, k): mine[k] = getattr(o, k) if k == 'shape' else os.path.abspath(getattr(o, k))
-    setattr(o, k, mine.get(k))
+    if getattr(o, k): setattr(o, k, getattr(o, k) if k == 'shape' else os.path.abspath(getattr(o, k)))
+    if getattr(o, k) and not (k == 'out' and k in mine and (o.zoom or o.picture != 'picture')): mine[k] = getattr(o, k)  # a closer look somewhere else doesn't move the tries
+    setattr(o, k, getattr(o, k) or mine.get(k))
 if o.pick and not o.ref: sys.exit('There is no reference to pick from. Name it once: --ref picture.png')
 o.out = o.out or os.path.join(here, 'target/tries'); json.dump(kept, open(mind, 'w'), indent=1)
 ref = Image.open(o.ref).convert('RGB') if o.ref else None; W, H = ref.size if ref else map(int, (o.shape or '1000x1000').split('x')); os.makedirs(o.out, exist_ok=True); back = os.path.join(o.out, 'before-edit.zs')
@@ -131,7 +132,7 @@ if o.list is not None:
         if i not in keep or (t['hole'] and not o.list): continue
         m = np.isin(ids, under(T, i)); c = im[m].mean(0) if m.any() else None; e = np.pad(m, 1); e = (e[:-2, 1:-1] | e[2:, 1:-1] | e[1:-1, :-2] | e[1:-1, 2:]) & ~m; out = f"; stands out {np.abs(c - im[e].mean(0)).mean():.2f}" if m.any() and e.any() else ''; b = box(t, k); span = lambda a: f"{'..' if t['lo'][a] is None else round(t['lo'][a], 1)} to {'..' if t['hi'][a] is None else round(t['hi'][a], 1)}"
         line = '  ' * t['depth'] + t['name'] + ': ' + ('a hole' if t['hole'] else f"{t['seen']:.0%} seen" if t['points'] else 'endless' if None in t['lo'] + t['hi'] else 'very thin')
-        if b: line += f"; x {b[0]} to {b[2]}, y {b[1]} to {b[3]}"
+        if b: line += f"; x {b[0]} to {b[2]}, y {b[1]} to {b[3]} ({(b[3] - b[1]) / H:.0%} of the height)"
         line += f"; world {span(0)}, {span(1)}, {span(2)}" + (f"; {m.mean():.1%}; [{c[0]:.2f}, {c[1]:.2f}, {c[2]:.2f}]{out}" if c is not None else '') + f"; {t['ops']}"
         print(line + (f"  <- {trouble(t)}" if trouble(t) else ''))
     sys.exit()
@@ -197,7 +198,7 @@ for left in {0, right, 2 * right * two}:
     for v in range(-(-area[0] // step) * step, area[2], step): x = left + (v - area[0]) * s; g.line((x, 22, x, 30), 'white'); g.text((x + 2, 22), str(v), 'white', stroke_width=1, stroke_fill='black')
     for v in range(-(-area[1] // step) * step, area[3], step): y = 22 + (v - area[1]) * s; g.line((left, y, left + 8, y), 'white'); g.text((left + 2, y), str(v), 'white', stroke_width=1, stroke_fill='black')
 f = os.path.join(o.out, f'try-{n:04}{"-closer" if closer else ""}.png'); both.save(f); both.save(os.path.join(o.out, 'latest.png'))
-print(f'try {n}: drew {w}x{h} in {took * 1000:.0f} ms. Look at {f}')
+print(f'try {n}: drew {w}x{h} in {took * 1000:.0f} ms. Look at {f}' + ('' if ref or closer else f' (before and now, around what changed). The whole picture: {last}'))
 if look:
     if not closer or ref: ours.save(last)
     if ref:
