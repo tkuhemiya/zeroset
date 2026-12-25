@@ -3,7 +3,19 @@ use crate::store::HashMap;
 use crate::{graph::{Op::*, *}, store::numbers};
 pub type I = (f32, f32);
 fn mul(a: I, b: I) -> I { let v = [a.0 * b.0, a.0 * b.1, a.1 * b.0, a.1 * b.1].map(|x| if x.is_nan() { 0.0 } else { x }); (v.iter().copied().fold(f32::MAX, f32::min), v.iter().copied().fold(f32::MIN, f32::max)) }
+/// The value of every node at one point. NaN where it depends on more than the point.
+fn point(g: &G, ord: &[Id], at: [f32; 3]) -> Vec<f32> {
+    let mut v = vec![f32::NAN; g.ops.len()]; let yes = |b: bool| b as u32 as f32;
+    for &i in ord { let x = |a: Id| v[a as usize]; let ok = |a: Id, b: Id, f: f32| if x(a).is_nan() || x(b).is_nan() { f32::NAN } else { f };
+        v[i as usize] = match g.ops[i as usize] { Var(k) => at.get((k - P) as usize).copied().unwrap_or(f32::NAN), C(b) => f32::from_bits(b), Hit(..) | Read(..) => f32::NAN,
+            Lt(a, b) => ok(a, b, yes(x(a) < x(b))), And(a, b) => ok(a, b, yes(x(a) != 0.0 && x(b) != 0.0)), Or(a, b) => ok(a, b, yes(x(a) != 0.0 || x(b) != 0.0)), Not(a) => ok(a, a, yes(x(a) == 0.0)),
+            Add(a, b) => x(a) + x(b), Sub(a, b) => x(a) - x(b), Mul(a, b) => x(a) * x(b), Div(a, b) => x(a) / x(b), Min(a, b) => ok(a, b, x(a).min(x(b))), Max(a, b) => ok(a, b, x(a).max(x(b))),
+            Sel(c, a, b) => if x(c).is_nan() { f32::NAN } else if x(c) != 0.0 { x(a) } else { x(b) }, Abs(a) => x(a).abs(), Sqrt(a) => x(a).sqrt(), Round(a) => x(a).round_ties_even(), Floor(a) => x(a).floor(), Known(_, a) => x(a) } }
+    v
+}
 pub fn range(g: &G, ord: &[Id], dom: [I; 3], cap: &HashMap<Id, f32>, v: &mut Vec<I>) {
+    // a value that changes at most so fast is near what it is in the middle
+    let mid = if g.facts.iter().any(|f| f.steep.is_finite()) && dom.iter().all(|d| d.0.is_finite() && d.1.is_finite()) { point(g, ord, dom.map(|d| (d.0 + d.1) * 0.5)) } else { vec![] };
     v.clear(); v.resize(g.ops.len(), (0.0, 0.0));
     for &i in ord { let x = |a: Id| v[a as usize];
         let mut r = match g.ops[i as usize] {
@@ -16,7 +28,8 @@ pub fn range(g: &G, ord: &[Id], dom: [I; 3], cap: &HashMap<Id, f32>, v: &mut Vec
             Sel(c, a, b) => { let mut p = x(a); if let Lt(m, y) = g.ops[c as usize] { if y == a { p.0 = p.0.max(x(m).0) } } (p.0.min(x(b).0), p.1.max(x(b).1)) }
             Abs(a) => { let (l, h) = x(a); if l >= 0.0 { (l, h) } else if h <= 0.0 { (-h, -l) } else { (0.0, h.max(-l)) } }
             Sqrt(a) => (x(a).0.max(0.0).sqrt(), x(a).1.max(0.0).sqrt()), Round(a) => (x(a).0.round(), x(a).1.round()), Floor(a) => (x(a).0.floor(), x(a).1.floor()),
-            Known(k, a) => { let t = &g.facts[k as usize]; (x(a).0.max(t.low), x(a).1.min(t.high)) }
+            Known(k, a) => { let t = &g.facts[k as usize]; let mut r = (x(a).0.max(t.low), x(a).1.min(t.high));
+                if t.steep.is_finite() && !mid.is_empty() { let m = mid[a as usize]; let off = |q: Id| (x(q).1 - mid[q as usize]).max(mid[q as usize] - x(q).0); let far = t.steep * t.inputs.iter().map(|&q| off(q).powi(2)).sum::<f32>().sqrt() + 1e-5 * (1.0 + m.abs()); if far.is_finite() && m.is_finite() { r.0 = r.0.max(m - far); r.1 = r.1.min(m + far).max(r.0) } } r }
         };
         if let Some(&c) = cap.get(&i) { r.1 = r.1.min(c); r.0 = r.0.min(c) }
         v[i as usize] = r }

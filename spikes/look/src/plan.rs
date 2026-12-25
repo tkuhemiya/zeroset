@@ -131,7 +131,7 @@ pub fn terms(l: &mut Lang, shape: usize, dom: f32, threads: usize) -> Shape {
     let (o, ids) = vars(g, &parts); let mut roots: Vec<(Id, usize)> = vec![]; let mut found: Vec<(Id, Id, Vec<(Id, usize)>)> = vec![]; let mut n = 0;
     for (t, i) in terms.iter_mut().zip(ids) { if t.hi[0] - t.lo[0] < 1e8 && t.hi[2] - t.lo[2] < 1e8 && !t.guide { continue } t.base = Some(n); if let (Some((c, a, _)), Sel(_, _, full)) = (o.gate(i), o.ops[i as usize]) { let k = found.iter().position(|f| (f.0, f.1) == (c, a)).unwrap_or_else(|| { found.push((c, a, vec![])); found.len() - 1 }); found[k].2.push((full, n)); t.group = Some(k) } else { roots.push((i, n)) } n += 1 }
     let mut groups = vec![]; for (c, a, m) in found { roots.extend([(a, n), (c, n + 1)]); groups.push(Group { cheap: n, mask: n + 1, code: compile(&o, &m), slots: m.iter().map(|m| m.1).collect(), bent: None, slopes: vec![], cell: None }); n += 2 }
-    assert!(n <= 32, "too many endless parts"); let base = (n > 0).then(|| compile(&o, &roots));
+    if n > 32 { too_wide(n) } let base = (n > 0).then(|| compile(&o, &roots));
     // values that can only curve so much: their slope tells how far they surely stay above zero
     let mut bends: Vec<Bend> = vec![]; let bent = { let mut h = g.clone(); let mut list: Vec<(Id, usize)> = parts.iter().zip(&terms).filter_map(|(&i, t)| (t.base.is_some() && t.group.is_none()).then(|| (i, t.base.unwrap()))).collect();
         let tested: Vec<(Id, usize)> = parts.iter().zip(&terms).filter_map(|(&i, t)| t.group.map(|k| (g.gate(i).unwrap().1, groups[k].cheap))).collect(); for t in tested { if !list.contains(&t) { list.push(t) } }
@@ -154,9 +154,11 @@ pub fn terms(l: &mut Lang, shape: usize, dom: f32, threads: usize) -> Shape {
     // one region program for every part without a full box; guides aren't needed there
     let mut big = vec![]; for (n, (t, &i)) in terms.iter_mut().zip(&parts).enumerate() { if splits.iter().any(|s| s.parts.contains(&n)) { continue } if t.wide.is_none() && !t.guide { t.region = Some(big.len()); big.push(if let (Some(_), Sel(_, _, f)) = (g.gate(i), g.ops[i as usize]) { f } else { i }) } }
     for (s, o) in splits.iter_mut().zip(outlines) { if let Some(o) = o { s.gate = Some(big.len()); big.push(o) } }
-    assert!(big.len() <= 10); let wide = (!big.is_empty()).then(|| { let (w, q) = crate::region::over(g, &big, dom, &[]); let r: Vec<(Id, usize)> = q.iter().enumerate().flat_map(|(n, q)| (0..5).map(move |k| (q[k], n * 5 + k))).collect(); compile(&w, &r) });
+    if big.len() > 24 { too_wide(big.len()) } let wide = (!big.is_empty()).then(|| { let (w, q) = crate::region::over(g, &big, dom, &[]); let r: Vec<(Id, usize)> = q.iter().enumerate().flat_map(|(n, q)| (0..5).map(move |k| (q[k], n * 5 + k))).collect(); compile(&w, &r) });
     Shape { bent, bends, splits, terms, base, wide, groups }
 }
+/// The compiler can follow only so many parts that it finds no end to.
+fn too_wide(n: usize) -> ! { eprintln!("{n} parts of the world have no box around them that the compiler can prove, and that is too many. Ground and water have none, which is fine. For the others, wrap each one, or a group, in `within(shape)` or `within_d(shape)` with a simple `block` or `egg` that surrounds it, or make several of them one part with `any`"); std::process::exit(1) }
 /// Steepest slope seen at random points.
 pub fn sampled(c: &Code, dom: f32) -> f32 {
     let (mut worst, mut s, mut o) = (0f32, 1u32, [0f32; 8]); let mut rnd = || { s ^= s << 13; s ^= s >> 17; s ^= s << 5; s as f32 / u32::MAX as f32 * 2.0 - 1.0 };

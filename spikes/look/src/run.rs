@@ -148,7 +148,7 @@ fn chase(n: usize, r: &Ray, shape: &Shape, w: &mut Worker, ri: usize, np: usize)
     // region programs pay off for bundles only
     if w.old.is_none() && groups.len() as f32 > np.div_ceil(8) as f32 * w.tune[4] { return follow(n, r, shape, w, ri, np) }
     let mut found: Vec<Vec<Stretch>> = groups.iter().map(|_| vec![]).collect(); let mut rates: Vec<Vec<f32>> = groups.iter().map(|_| vec![]).collect();
-    let mut wide = [s(0.0); 64]; let mut lows = vec![[s(0.0); 3]; nt];
+    let mut wide = [s(0.0); 128]; let mut lows = vec![[s(0.0); 3]; nt];
     for (gi, g) in groups.chunks(8).enumerate() {
         let a: [[F; 2]; 8] = std::array::from_fn(|k| [F::from_array(std::array::from_fn(|i| g.get(i).map_or(0.0, |g| g.1[k].0))), F::from_array(std::array::from_fn(|i| g.get(i).map_or(0.0, |g| g.1[k].1)))]);
         let far = a[6][1]; let soft = a[7][1]; let mut go = M::from_bitmask((1u64 << g.len()) - 1); let mut t = s(0.0); let mut h = (far * s(0.25)).simd_min(s(2.0));
@@ -162,7 +162,7 @@ fn chase(n: usize, r: &Ray, shape: &Shape, w: &mut Worker, ri: usize, np: usize)
             let small = h.simd_le(s(w.tune[0]) + t * s(w.tune[1])); let tiny = h.simd_le(s(0.02) + t * s(0.002)); let mut split = [0 as Set; 8]; let mut rough = M::splat(false);
             for (k, q) in terms.iter().enumerate() { if q.guide || q.region.is_none() && q.wide.is_none() { continue }
                 let mut near = go; for c in 0..3 { near &= x[2 * c].simd_lt(s(q.hi[c]) + care) & x[2 * c + 1].simd_gt(s(q.lo[c]) - care) } if !near.any() { continue }
-                let v: &[F] = if let Some(i) = q.region { &wide[i * 5..i * 5 + 5] } else { w.evals[RAYS + ri] += 1; unsafe { q.wide.as_ref().unwrap().run(x.as_ptr() as _, wide[59..].as_mut_ptr() as _, std::ptr::null()) } &wide[59..64] };
+                let v: &[F] = if let Some(i) = q.region { &wide[i * 5..i * 5 + 5] } else { w.evals[RAYS + ri] += 1; unsafe { q.wide.as_ref().unwrap().run(x.as_ptr() as _, wide[123..].as_mut_ptr() as _, std::ptr::null()) } &wide[123..128] };
                 let touch = near & !v[0].simd_gt(care); lows[k] = [v[2], v[4], v[1]]; for i in 0..8 { if touch.test(i) { parts[i] |= 1 << k } } }
             // parts that jump: skip them outside their outline, and look at each side of a wall by itself
             for sp in &shape.splits { let mut m = go; if let Some(g) = sp.gate { m &= !wide[g * 5].simd_gt(care) } let mut near = M::splat(false); for &k in &sp.parts { let q = &terms[k]; let mut b = m; for c in 0..3 { b &= x[2 * c].simd_lt(s(q.hi[c]) + care) & x[2 * c + 1].simd_gt(s(q.lo[c]) - care) } near |= b } let m = m & near; if !m.any() { continue }

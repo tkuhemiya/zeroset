@@ -118,3 +118,13 @@ A fresh small model, no reference, 30 tries. The dragon was made of sausages.
 - **Rows of things along a curve: place each copy, don't fold space.** Folding space around the curve tore and took 46 s. Working out each place before drawing is exact, and a creature with 18 spines and two wings draws in 64 ms at 1600x900.
 - **`[...point, r]` is what one writes without thinking.** Records had `...` and lists didn't. Now both do.
 - **A minimum number of tries becomes the number of tries.** Give a checklist instead.
+
+## Before a photo of a coast with pines: try the hard parts first
+
+Instead of letting a small model find the walls, I built the photo's hardest parts first: needles against the sky and beams of sunlight.
+
+- **One pine took 42 s, and then 0.65 s.** A moved `egg` had no box the compiler could prove, so every ray looked at every clump. The library already promised that its distance changes no faster than you move. One sample in the middle and that promise now prove a whole region empty. Every scene made of eggs gains.
+- **More than ten parts without a box crashed the compiler.** The knight had run into this in round two. The limit is now 24, and past it the message says what to wrap.
+- **Sunbeams need no new primitive.** `average` over places along the ray, with a `trace` to the sun from each, gives them. Simple stand-ins for the leaves and a quarter-size picture take them from over 60 s to under 1 s.
+- **`scattered` and `bristles` fill a shape with small things,** each one different. The rows of the grid show unless each clump turns its own grid.
+- **An example in the guide was wrong** (`hash2(...).x`) and cost a small model a try. Lines outside the tested blocks need checking too.

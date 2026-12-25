@@ -20,6 +20,7 @@ fold(points, 0, (so_far, p) => so_far + p.x)   the same, over the items of a lis
 
 - Built in: `+ - * / ^` (whole powers), `< > <= >=`, `and or not`, `abs sqrt floor round min max sum`, and `width height time`.
 - In the library: `dot length normalize clamp mix fract smooth(from, to, x) sin cos turn(angle, [x, y]) angle_of([x, y]) hash2([x, y]) noise2([x, y]) noise3([x, y, z]) layers(count, noise2)([x, y])`. `decay(x)` is e to the x, for x at or below 0.
+- `hash2` and `hash3` give one random number from 0 to 1 for a pair or a triple of whole numbers. `noise2` and `noise3` give a smooth one.
 - Comments start with `#`. Definitions can be in any order.
 
 ## Traps
@@ -154,11 +155,49 @@ picture = clay(bird, sides([-0.4, 1.4, 0], 3.6))
 
 - **`limb(points)`**: four to seven points are enough for a neck. End with a tiny `r` for a point: horns, claws, tails, tips. `[...tip, 0.01]` adds a thickness to a point you already have.
 - **`sheet(a, b, c, thick, sag, hollow)`** hangs a thin skin between three points. `sag` lets the middle hang to one side, and `hollow` curves the edge from `b` to `c` inwards. A wing is a wrist, a few finger tips, a `limb` to each and a `sheet` between neighbours. Cloaks, sails, webs and leaves work the same way.
-- **`strung(points, count, make, up, from, to)`** puts things in a row along the same points: spines, ribs, teeth, rings. `make(i, r)` gives number `i`, and `r` is how thick the limb is there. Inside it, x runs along the limb and y points out towards `up`. Each can differ, such as `0.5 + 0.5 * hash2([i, 0]).x` for uneven teeth.
+- **`strung(points, count, make, up, from, to)`** puts things in a row along the same points: spines, ribs, teeth, rings. `make(i, r)` gives number `i`, and `r` is how thick the limb is there. Inside it, x runs along the limb and y points out towards `up`. Each can differ, such as `0.5 + 0.5 * hash2([i, 0])` for uneven teeth.
 - **`shape |> fixed(points, t, up)`** puts one thing on a limb, `t` from 0 to 1. `spot(points, t)` gives the place itself: `{ at, r, dir }`.
 - **Marks that follow a limb:** `let on = along(points)(at.own)` gives `on.long` (how far along), `on.r`, `on.dir` (which way it runs) and `on.out` (which way this point faces). `fract(on.long / 0.1)` makes rings, and `on.out.y > 0.6` is the back.
 - **Melt limbs into a body** with `blend(0.1, ...)`, so that they grow out of it.
 - **Give a body its bones first:** name the shoulder, wrist, hip and jaw as points, and build every part from those names. Then moving one point moves everything that hangs on it.
+
+### Trees, needles, grass, rock: thousands of small things
+
+Never build leaves one by one, and never leave a tree as smooth balls. Fill a few simple shapes with small ones:
+
+```scene
+tufts = scattered(0.2, cell => bristles(0.13 * (0.5 + 0.5 * hash3(cell + 5)), 0.006) |> tumbled(cell) |> move(([hash3(cell), hash3(cell + 20), hash3(cell + 40)] - 0.5) * 0.09))
+clump = (at, i) => p => within_d(egg([0.6, 0.2, 0.5]), 0.06)(tufts |> tumbled([i, i * 3, i * 7]))(p - at)
+places = list(9, i => [1.2 * cos(i * 2.4), 1.6 + 0.15 * i, 1.2 * sin(i * 2.4)])
+needles = p => fold(places, { d: 99, i: 0 }, (s, at) => { d: min(s.d, clump(at, s.i)(p)), i: s.i + 1 }).d
+boughs = p => fold(places, 99, (d, at) => min(d, limb([[0, at.y - 0.5, 0, 0.08], [...at * [0.5, 1, 0.5], 0.04], [...at, 0.01]])(p)))
+tree = limb([[0, 0, 0, 0.2], [0.1, 1.5, 0, 0.13], [0, 3.2, 0, 0.03]]) |> join_plain(boughs) |> paint(matte([0.1, 0.06, 0.04])) |> join(needles |> paint(matte([0.05, 0.12, 0.03])))
+join_plain = b => a => p => min(a(p), b(p))
+lit = at => { color: at.m.color * (0.5 + 2 * clamp(at.n.y)), depth: at.t, n: at.n }
+picture = render(camera([0, 1.6, 7], [0, 1.9, 0], 2.2), see(tree, 40, lit, d => [0.5, 0.65, 0.9])) |> (p => store(p, { smooth: 6 })) |> film(1)
+```
+
+- **`scattered(every, make)`** puts something in every cell of an endless grid, and `within_d(shape)` keeps only what is inside `shape`. `make(cell)` gives a plain shape around `[0, 0, 0]` that fits in a cell `every` wide. Make cells differ in size, turn and place with `hash3(cell + number)`.
+- **`bristles(long, r)`** is a tuft of 32 needles. `tumbled(cell)` turns a thing at random. Turn the grid of each clump too, or its rows show.
+- **Many small clumps with sky between them** look like a tree. A few big ones look like broccoli. Put them at the ends of real boughs.
+- **Give each clump its own simple outline.** The compiler skips what is far from it: the same tree took 42 s as one big shape and 0.7 s as clumps.
+- **Grass:** `scattered` blades, `limb([[0, 0, 0, 0.01], ..., tip])`, inside a thin layer over the ground: `within_d(p => abs(p.y - hill(p.xz)) - 0.1)`. Only near the camera. Further away it is colour.
+- **Rough ground and rock:** a height, `p => (p.y - hill(p.xz)) * 0.6`, with `layers(5, noise2)` in `hill`. For steep cliffs add `layers(4, noise3)(p) * 0.5` to the distance itself and multiply all of it by 0.5. Colour by `at.n.y`: grass where it is flat, bare rock where it is steep.
+
+### Sunbeams
+
+`sunlit(blocks, sun, far)(ray)` is the share of the way along a ray that the sun reaches, from 0 to 1. Mix in a warm colour by it, more the deeper the mist:
+
+```
+share = softly(xy => let r = eye(xy) sunlit(stand_ins, sun, min(shot(r).depth, 40))(r))
+misty = xy => let r = eye(xy) let s = shot(r)
+  { ...s, color: mix(s.color, [1, 0.7, 0.4] * share(xy), 1 - decay(-0.03 * min(s.depth, 40))) }
+picture = misty |> (p => store(p, { smooth: 6 })) |> film(1)
+```
+
+- **`stand_ins`** is a plain shape that casts the shadows: trunks, and balls or eggs where the needles are. Don't use the needles themselves.
+- **`softly(picture)`** draws something soft at a quarter of the size and smooths it, which is about 16 times faster.
+- Beams show best in front of something dark, with the sun just outside the picture or behind leaves with gaps between them. `share(xy) ^ 2` makes them stronger. `scenes/checks/pine.zs` is a full example.
 
 ### Drawn with ink
 

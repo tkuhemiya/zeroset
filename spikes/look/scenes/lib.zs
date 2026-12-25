@@ -61,6 +61,22 @@ repeat = (every, gap) => shape => p =>
   let s = shape([q.x, p.y, q.y], cell)
   { ...s, d: min(s.d, min(min(edge - q.x, edge + q.x), min(edge - q.y, edge + q.y))) }
 
+# something in every cell of an endless 3D grid, each one different: needles, leaves, grass, pebbles, bubbles. make(cell) gives a plain
+# shape around [0, 0, 0], and hash3(cell) is a random number for it. It must stay inside its cell, which is `every` wide.
+# Fill a shape with it: scattered(...) |> within_d(shape). Distances to the cell's walls keep a ray from jumping over a neighbour
+scattered = (every, make) => known(p =>
+  let cell = round(p / every) let q = p - cell * every
+  min(make(cell)(q), every * 0.52 - max(abs(q))), { steep: 1 })
+# a random direction and a random turn for number i, for things that shouldn't line up
+tumbled = i => shape => p =>
+  let a = hash3(i + 3) * 6.283 let b = hash3(i + 7) * 6.283
+  let q = turn(a, p.xz) let r = turn(b, [q.x, p.y])
+  shape([r.x, r.y, q.y])
+# thin points in all directions from one middle: a tuft of needles, a burr, a thistle, a splash. 32 of them, `long` long and `r` thick at the root
+bristles = (long, r) => p =>
+  let q = abs(p)
+  let one = d => let t = clamp(dot(q, d), 0, long) length(q - t * d) - r * (1 - 0.8 * t / long)
+  min(min(one([0.93, 0.33, 0.16]), one([0.25, 0.92, 0.3])), min(one([0.2, 0.36, 0.91]), one([0.56, 0.6, 0.57])))
 # ---- distances
 # work on a costly shape only near a cheap one that surrounds it
 within = (outer, margin = 0.1) => shape => p => let o = outer(p) let s = shape(p) { ...s, d: if o > margin then o else max(o, s.d) }
@@ -214,6 +230,10 @@ lens = (wide, sharp) => shot => ray =>
   let r = normalize(cross(ray.dir, [0, 1, 0.001])) let up = cross(r, ray.dir)
   average(u => let out = wide * sqrt(u.x) let off = out * (r * cos(2 * pi * u.y) + up * sin(2 * pi * u.y))
     shot({ from: ray.from + off, dir: normalize(ray.dir * sharp - off) }))
+# sunbeams: how much of the way along a ray the sun reaches, 0 to 1. `blocks` is a plain shape that casts the shadows: use simple
+# stand-ins such as eggs for leaves, for mist can't show more. `far` is where to stop, such as how far the ray got
+sunlit = (blocks, sun, far, reach = 40) => ray =>
+  average(u => if trace(blocks, { from: ray.from + ray.dir * (far * u.x), dir: sun, far: reach }).hit then 0 else 1)
 # light in the air inside a cone that opens downwards from `tip`. `wide` is its radius one unit below the tip.
 # `thick` says how much light a point in it sends back: a number, or a list for colour. Added up at 24 points along the ray
 shaft = (tip, wide, bottom, thick) => (ray, depth) =>
@@ -391,6 +411,11 @@ luma = c => dot(c, [0.3, 0.6, 0.1])
 between = (pic, shrink) => xy => let q = xy / shrink - 0.5 let i = floor(q) let f = q - i
   let at = o => pic((i + o + 0.5) * shrink)
   mix(mix(at([0, 0]), at([1, 0]), f.x), mix(at([0, 1]), at([1, 1]), f.x), f.y)
+# a picture of soft things, such as mist, drawn small, blurred and read back at full size: `shrink` times fewer pixels each way
+softly = (pic, shrink = 4) =>
+  let small = store(pic, { shrink })
+  let blur = (src, step) => xy => fold([-2, -1, 0, 1, 2], 0, (s, i) => s + src(xy + step * i) * (0.3 - 0.05 * i * i))
+  between(store(blur(store(blur(small, [shrink, 0]), { shrink }), [0, shrink]), { shrink }), shrink)
 bloom = (amount, from = 1) => pic =>
   let bright = store(xy => let c = pic(xy).color + pic(xy + [2, 2]).color + pic(xy + [2, 0]).color + pic(xy + [0, 2]).color max(c / 4 - from, 0), { shrink: 4 })
   let blur = (src, step) => xy => fold(17, [0, 0, 0], (s, i) => s + src(xy + step * (i - 8)) * decay(-(i - 8)^2 / 24)) / 8.6
