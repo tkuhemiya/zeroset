@@ -1,0 +1,23 @@
+[package]
+name = "render-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "render-spike"
+path = "src/main.rs"
+
+[[bin]]
+name = "micro"
+path = "src/bin/micro.rs"
+
+[features]
+stats = []
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = 1
