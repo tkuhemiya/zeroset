@@ -181,19 +181,33 @@ END
 ```
 
 - **Changing:** a whole definition replaces the one with that name, or is added. For a small change inside a long definition, write `old text ==> new text`. For several lines, put the old lines, a line with only `==>`, and the new lines, with a blank line after. If any change doesn't fit, none is made and every reason is listed. `--undo` goes back one edit. There's no need for a script of your own.
-- **The first time,** add `--ref reference.webp --out folder`. Both are remembered. With no reference, use `--shape 1200x800 --out folder`.
+- **The first time,** add `--shape 1200x800 --out folder`. Both are remembered. Each try is shown beside the one before, so you can see whether a change helped. If not, `--undo`.
 - **`can't be seen: ...`** names things that are hidden, outside the picture, or cut away by a surrounding box. Some are meant to be, like the back of a barn. If one isn't, fix it now, because it won't show in the picture.
 
 Ask for facts before you guess from a picture:
 
 - **Why is it dark, or the wrong colour?** `--at goose_body` or `--at 640,300`. It says what is there, which way it faces, every `let` value from your light and looks that counted there, and whether each light ray got through or what blocked it.
-- **Where is it, how big is it, what hides it?** `--list goose saucer`, or `--list` for everything. Places are given on screen (reference pixels) and in the world. `stands out` is how different a thing's colour is from what is around it: under 0.1 is hard to see.
+- **Where is it, how big is it, what hides it?** `--list goose saucer`, or `--list` for everything. Places are given on screen and in the world. `stands out` is how different a thing's colour is from what is around it: under 0.1 is hard to see.
 - **A closer look:** `--zoom goose_body` finds the thing by itself. `--zoom left,top,right,bottom` takes an area.
 - **Its shape from all sides:** `--picture name` with `clay(shape, sides(...))`. `--views from_left from_above` shows other cameras.
+- **Two ideas at once:** give each its own name, such as `picture_night` and `picture_dawn`, and draw them in one sheet with `--views picture_night picture_dawn`. Keep the better one.
 - **Movement:** `--times 0 0.5 1` shows those moments side by side, for a scene that uses `time`.
-- **Right place, right size?** Every try shows three pictures: the reference, ours, and both outlines on top of each other. Read all three. `furthest off` names the areas to `--zoom`. The average difference can't judge small things, so trust your eyes there.
-- **The camera:** don't guess it. `--fit 640,700=1.2,0.3,0.8 ...` takes at least 4 reference pixels, each with the point of your model that belongs there, and prints the camera. Wheels' middles, roof corners and lamps are good points. If one point stays far off, move that part. A bigger zoom number makes things bigger.
 - **Before you say it's done,** `--zoom` on every small thing you made. Lettering and lamps are often a smudge that only looks right in your notes.
-- **Reference colours:** `--pick x,y x,y`.
 
 Pictures are for judging how it looks. Facts are for finding out where things are and why light does what it does. Names come from your definitions, so give things names worth reading.
+
+### Your own design
+
+Most scenes start from an idea or a description, not a picture. Before the first line, write down as comments at the top of the scene: what it is, the mood, three or four main colours, where the light comes from, and the one thing people should see first. After every few tries, look at the picture as a stranger would, and ask which of those it misses.
+
+1. Big shapes in grey, from several sides, until the outline alone says what it is.
+2. Camera and light. One bright side, one dark side, and the main thing brightest or most colourful.
+3. Colours and materials, then details.
+
+### Matching a picture (only when you have one)
+
+Start with `--ref picture.webp --out folder` instead of `--shape`.
+
+- **Right place, right size?** Every try then shows three pictures: the reference, ours, and both outlines on top of each other. Read all three. `furthest off` names the areas to `--zoom`. The average difference can't judge small things, so trust your eyes there.
+- **The camera:** don't guess it. `--fit 640,700=1.2,0.3,0.8 ...` takes at least 4 reference pixels, each with the point of your model that belongs there, and prints the camera. Wheels' middles, roof corners and lamps are good points. If one point stays far off, move that part. A bigger zoom number makes things bigger.
+- **Its colours:** `--pick x,y x,y`.

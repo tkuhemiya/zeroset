@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Change a scene, draw it, and see the result as a picture and as facts.
 
-  try.py scenes/barn.zs --ref ref.webp --out DIR    draw next to the reference. Both are remembered: later just try.py scenes/barn.zs
+  try.py scenes/robot.zs --shape 1200x800 --out DIR  your own design. Each try is shown beside the one before. Later just try.py scenes/robot.zs
+  try.py scenes/barn.zs --ref ref.webp --out DIR     only if there is a picture to match: each try is shown beside it, with outlines
   try.py scenes/barn.zs --note "..." --edit <<'END'  change the scene first, then draw. Two kinds of change, mixed freely:
       name = ...                                       a whole definition replaces the one with that name, or is added
       old text ==> new text                            the old text must be in the scene exactly once
@@ -12,10 +13,9 @@
   --at 200,600 roof        what is at a pixel (or on a thing): its place, colour, light values, and what blocks each light ray
   --zoom 640,130,1070,340  a closer look at one area (reference pixels), or at a thing by name: --zoom goose
   --fit 640,700=1.2,0.3,0.8 ...   solves the camera: at least 4 reference pixels and the points of your model (x,y,z) that belong there, best spread out in depth
-  --views from_left ...    the main picture and other cameras in one sheet
+  --views from_left ...    the main picture and others in one sheet: other cameras, or other versions of an idea
   --picture beam           use another definition as the picture
   --times 0 0.5 1          the scene at several moments in one sheet (`time` in the scene)
-  --shape 1200x800         the picture's size, when there is no reference: a scene can also be made from a description
   --pick 100,200 500,600   only the reference's colours at these points
 """
 import argparse, collections, hashlib, json, os, re, signal, subprocess, sys, time
@@ -173,27 +173,28 @@ elif o.zoom:
     if area[2] - area[0] < 20 or area[3] - area[1] < 20: sys.exit(f'{o.zoom} is outside the picture')
 h = H if o.zoom else o.height; w = round(W * h / H); draw = run('--picture', o.picture, size=(w, h), out=raw); look = o.picture == 'picture' and not o.zoom; ask = run('--picture', o.picture, '--ask', 'all', size=size(750)) if look else None
 wait(draw); took = time.time() - t
-log = os.path.join(o.out, 'log.tsv'); mark = hashlib.md5(open(o.scene, 'rb').read()).hexdigest(); closer = bool(o.zoom) or o.picture != 'picture' or mine.get('drawn') == mark; mine['drawn'] = mine.get('drawn') if closer else mark; json.dump(kept, open(mind, 'w'), indent=1); n = (sum(1 for l in open(log) if l.split('\t')[4:6] == ['picture', '']) if os.path.exists(log) else 0) + (not closer)  # a closer look isn't a new try
+log = os.path.join(o.out, 'log.tsv'); mark = hashlib.md5(open(o.scene, 'rb').read()).hexdigest(); closer = bool(o.zoom) or o.picture != 'picture' or mine.get('drawn') == mark and os.path.exists(log); mine['drawn'] = mine.get('drawn') if closer else mark; json.dump(kept, open(mind, 'w'), indent=1); n = (sum(1 for l in open(log) if l.split('\t')[4:6] == ['picture', '']) if os.path.exists(log) else 0) + (not closer)  # a closer look isn't a new try
 ours = Image.open(raw).convert('RGB').resize((W, H), Image.LANCZOS); small = (W // 10, H // 10)
 d = np.abs(np.asarray(ref.resize(small, Image.BOX), float) - np.asarray(ours.resize(small, Image.BOX), float)).mean(2) / 255 if ref else np.zeros(1)
 open(log, 'a').write(f'{n}\t{time.time():.0f}\t{took * 1000:.0f}\t{d.mean() * 100:.3f}\t{o.picture}\t{o.zoom or ("again" if closer and look else "")}\t{o.note}\n')
+last = os.path.join(o.out, 'whole.png'); old = Image.open(last).convert('RGB') if not ref and not closer and os.path.exists(last) else None; old = old if old and old.size == (W, H) else None
 if not o.zoom:  # leave out empty surroundings, so the subject fills the sheet
     m = lines_of(ours)[..., 0] > .5
-    if ref: m |= lines_of(ref)[..., 0] > .5
+    if ref or old: m |= lines_of(ref or old)[..., 0] > .5
     ys, xs = np.nonzero(m)
     if len(xs): e = max(W, H) // 30; c = (max(xs.min() - e, 0), max(ys.min() - e, 0), min(xs.max() + e, W), min(ys.max() + e, H)); area = c if (c[2] - c[0]) * (c[3] - c[1]) < .7 * W * H else area
-A, B = (ref or ours).crop(area), ours.crop(area); two = bool(ref); s = min(900 / A.height, (560 if two else 800) / A.width); big = (round(A.width * s), round(A.height * s)); both = Image.new('RGB', (big[0] * (1 + 2 * two) + 20 * two, big[1] + 22), 'white')
-both.paste(A.resize(big, Image.LANCZOS), (0, 22)); right = (big[0] + 10) * two; both.paste(B.resize(big, Image.LANCZOS), (right, 22)); g = ImageDraw.Draw(both)
+A, B = (ref or old or ours).crop(area), ours.crop(area); two = bool(ref); pair = two or bool(old); s = min(900 / A.height, (560 if two else 800 if old else 1200) / A.width); big = (round(A.width * s), round(A.height * s)); both = Image.new('RGB', (big[0] * (1 + pair + two) + 10 * (pair + two), big[1] + 22), 'white')
+both.paste(A.resize(big, Image.LANCZOS), (0, 22)); right = (big[0] + 10) * pair; both.paste(B.resize(big, Image.LANCZOS), (right, 22)); g = ImageDraw.Draw(both)
 if two: page = np.full((big[1], big[0], 3), 255.) - lines_of(A.resize(big, Image.LANCZOS)) * [0, 210, 210] - lines_of(B.resize(big, Image.LANCZOS)) * [210, 130, 0]; both.paste(Image.fromarray(np.clip(page, 0, 255).astype('uint8')), (2 * right, 22)); g.text((2 * right + 4, 5), 'OUTLINES: red reference, blue ours', 'black')
-two and g.text((4, 5), 'REFERENCE', 'black'); g.text((right + 4, 5), f'OURS, try {n}', 'black')
+pair and g.text((4, 5), 'REFERENCE' if two else 'BEFORE', 'black'); g.text((right + 4, 5), f'OURS, try {n}' if two else f'NOW, try {n}', 'black')
 step = next(k for k in (5, 10, 20, 25, 50, 100, 200) if (area[2] - area[0]) / k <= 9 or k == 200)  # rulers, in reference pixels
-for left in {0, right, 2 * right}:
+for left in {0, right, 2 * right * two}:
     for v in range(-(-area[0] // step) * step, area[2], step): x = left + (v - area[0]) * s; g.line((x, 22, x, 30), 'white'); g.text((x + 2, 22), str(v), 'white', stroke_width=1, stroke_fill='black')
     for v in range(-(-area[1] // step) * step, area[3], step): y = 22 + (v - area[1]) * s; g.line((left, y, left + 8, y), 'white'); g.text((left + 2, y), str(v), 'white', stroke_width=1, stroke_fill='black')
 f = os.path.join(o.out, f'try-{n:04}{"-closer" if closer else ""}.png'); both.save(f); both.save(os.path.join(o.out, 'latest.png'))
 print(f'try {n}: drew {w}x{h} in {took * 1000:.0f} ms. Look at {f}')
 if look:
-    ours.save(os.path.join(o.out, 'whole.png'))
+    if not closer or ref: ours.save(last)
     if ref:
         print(f'average difference from the reference {d.mean() * 100:.2f}%'); ch, cw = -(-d.shape[0] // 8), -(-d.shape[1] // 8)
         cells = sorted(((d[y:y + ch, x:x + cw].mean(), x * 10, y * 10) for y in range(0, d.shape[0], ch) for x in range(0, d.shape[1], cw)), reverse=True)[:3]
