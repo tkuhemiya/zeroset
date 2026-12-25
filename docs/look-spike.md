@@ -1,6 +1,6 @@
 # Spike: one picture, from text to pixels
 
-The first scene written in the language and rendered end to end. The engine contains no shapes, materials, lights or effects. All of them are in [`lib.zs`](../spikes/look/scenes/lib.zs) (101 lines) and [`islands.zs`](../spikes/look/scenes/islands.zs) (about 105 lines for the scene and all three looks).
+The first scene written in the language and rendered end to end. The engine contains no shapes, materials, lights or effects. All of them are in [`lib.zs`](../spikes/look/scenes/lib.zs) (145 lines) and [`islands.zs`](../spikes/look/scenes/islands.zs) (129 lines with all the looks and checks).
 
 | `picture` | `cartoon` | `neon` |
 |---|---|---|
@@ -70,9 +70,40 @@ Timings on this machine vary by 15-20%. This is a heavier scene than the garage,
 
 - **Rays are still most of the time,** and shadows are the largest share.
 - **Small pictures didn't gain.** Reading, planning and compiling a scene costs 20-25 ms before the first pixel. Previews need that work cached.
-- **More tuning like this won't reach 50 ms for this scene.** That needs about 13 times more. Untried options: 16 values at a time on processors that have it, and letting a scene ask for shadows and dark corners at lower resolution.
+- **More tuning like this won't reach 50 ms for this scene.** That needs about 13 times more. Lower-resolution shadows help some (see below). Untried options: 16 values at a time on processors that have it, and fewer rays for smooth edges.
+
+## Quality chosen by the scene
+
+`sparse` in `lib.zs` works out shadows and dark corners for one pixel in 4 or 16. A pixel then uses its neighbours if they lie on the same surface and agree, and follows its own rays if not. It is ordinary library code; the engine did not change.
+
+| Dusk at 1080p, drawing only | Time | Pixels visibly off from full quality |
+|---|---|---|
+| Full quality | 649 ms | 0 |
+| `picture_half`: one in 4 | 564 ms | 0.02% |
+| `picture_quarter`: one in 16 | 519 ms | 0.07% |
+| One in 16, always trusting same-surface neighbours | 430 ms | 0.34% |
+| The same, without smooth edges | 308 ms | 0.92% |
+
+It doesn't help at 640x360 and costs a little at 256x144. Finding the visible surface, mirrored water and smooth edges are now most of the time.
+
+## Cheap looks for checking a shape
+
+![The tower as a drawing, clay, flat colours and a cut](img/tower-checks.png)
+
+`drawing`, `clay`, `facing`, `colours` and `cut_through` are also plain library functions. `sides` shows the front, right side, top and corner in one picture. None of them follows light rays, and `cut_through` follows no rays at all.
+
+| Whole command, tower only | 256x144 | 640x360 | 1920x1080 |
+|---|---|---|---|
+| `cut_through` | 7 ms | 12 ms | 39 ms |
+| `clay` | 13 ms | 19 ms | 56 ms |
+| `drawing` | 14 ms | 23 ms | 89 ms |
+| `colours` | 16 ms | 25 ms | 91 ms |
+| The finished dusk scene, for scale | 87 ms | 216 ms | 689 ms |
 
 ## Known faults
+
+- **Speckles in the tower's seams,** found with the views above. The cause hasn't been looked into.
+- `picture_quarter` leaves a few small dots along the edges of soft shadows.
 
 - **A faint straight line crosses the large tree's shadow.** The slow reference shows it too. `repeat` only looks at the shape in its own cell, so a tree stops darkening the ground at its cell's edge. The fix belongs in the library.
 - **Skipping work still changes 0.02-0.05% of pixels visibly.** It should change none.

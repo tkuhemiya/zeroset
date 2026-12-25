@@ -66,12 +66,15 @@ fog = (thick, air) => light => ray => let r = light(ray)
   { ...r, color: if r.sky > 0.5 then r.color else mix(air(ray.dir), r.color, decay(max(-r.depth * thick, -20))) }
 
 # full lighting: sun with soft shadow, sky light held back in corners, and mirrored water
-natural = bounces => ray =>
+# what the sun and the sky can reach. This is the costly part: two rays
+reached = at => [
+  if dot(at.face, sun) > 0 then trace(world, { from: at.p + at.face * 0.02, dir: sun, far: 25, soft: 0.06 }).near else 0,
+  trace(world, { from: at.p + at.face * 0.02, dir: at.face, far: 1.2, soft: 0.9 }).near]
+natural = (bounces, light = reached) => ray =>
   see(world, 160, at =>
     let m = at.m
     let facing = max(dot(at.n, sun), 0)
-    let shadow = if facing > 0 then trace(world, { from: at.p + at.face * 0.02, dir: sun, far: 25, soft: 0.06 }).near else 0
-    let open = trace(world, { from: at.p + at.face * 0.02, dir: at.face, far: 1.2, soft: 0.9 }).near
+    let got = light(at) let shadow = got.x let open = got.y
     let half = normalize(sun - at.dir)
     let shine = max(dot(at.n, half), 0) ^ 64 * (1 - m.rough) * 3
     let ambient = mix([0.3, 0.2, 0.22], [0.25, 0.3, 0.5], at.n.y * 0.5 + 0.5) * (0.25 + 0.75 * open)
@@ -83,6 +86,12 @@ natural = bounces => ray =>
     { color, depth: at.t, n: at.n }, dusk)(ray)
 view = camera([-6.5, 2.7, 9.5], [0.6, 3.9, -2], 1.35)
 picture = render(view, natural(1) |> fog(0.012, haze)) |> (p => store(p, { smooth: 6 })) |> bloom(0.35, 1.1) |> film(0.95)
+
+# the same, with the costly light worked out for one pixel in four and one in sixteen
+sparsely = (shrink, agree = 0.1) => let light = sparse(world, view, reached, shrink, agree) xy => fog(0.012, haze)(natural(1, light(xy)))(view(xy))
+finish = (p, samples = 6) => store(p, { smooth: samples }) |> bloom(0.35, 1.1) |> film(0.95)
+picture_half = sparsely(2) |> finish
+picture_quarter = sparsely(4) |> finish
 
 # ---- the same world, drawn: three flat tones and ink
 paper = d => mix([0.98, 0.87, 0.7], [0.45, 0.72, 0.8], smooth(0, 0.5, d.y)) + (1 - smooth(0, 0.02, abs(clouds(d) - 0.4))) * 0.05 + smooth(0.985, 0.987, dot(d, sun)) * [0.5, 0.3, 0.1]
@@ -110,3 +119,11 @@ flat = world => ray => see(world, 160, at => { color: at.m.color * (0.3 + 3 * ma
 only_shape = render(view, flat(world)) |> (p => store(p)) |> film(0.95)
 no_forest = render(view, flat(bare)) |> (p => store(p)) |> film(0.95)
 no_smooth = render(view, natural(1) |> fog(0.012, haze)) |> (p => store(p)) |> bloom(0.35, 1.1) |> film(0.95)
+
+# ---- the ruin by itself, as someone building it would check it
+desk = sides([1.5, 4.1, -2], 6)
+check_drawing = drawing(ruin, desk)
+check_clay = clay(ruin, desk)
+check_facing = facing(ruin, desk)
+check_colours = colours(ruin, desk)
+check_cut = cut_through(ruin, [1.5, 4.1, -2], 6)

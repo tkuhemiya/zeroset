@@ -76,6 +76,25 @@ see = (world, far, shade, sky) => ray =>
   if h.hit then { ...shade({ p: h.at, n: m.n, face: n, t: h.t, dir: ray.dir, m }), sky: 0 } else { color: sky(ray.dir), depth: far, n: [0, 0, 0], sky: 1 }
 render = (camera, light) => xy => light(camera(xy))
 
+# ---- costly light at lower resolution
+# Works out `light` (a point to a list of numbers) once per `shrink` x `shrink` pixels. A pixel takes it from its four
+# neighbours that lie on the same surface, if those differ by less than `agree`. Otherwise it is worked out in full.
+sparse = (world, camera, light, shrink = 2, agree = 0.1, enough = 0.1, far = 160) =>
+  let few = store(xy =>
+    let h = trace(world, { ...camera(xy), far })
+    let n = if h.hit then normalize(slope(world, h.at)) else [0, 0, 0]
+    { p: h.at, n, v: if h.hit then light({ p: h.at, face: n }) else light({ p: h.at, face: n }) * 0 }, { shrink })
+  xy => at =>
+    let q = xy / shrink - 0.5 let i = floor(q) let f = q - i
+    let one = o => let c = few((i + o + 0.5) * shrink)
+      let side = o * f + (1 - o) * (1 - f)
+      let same = if abs(dot(at.face, c.p - at.p)) < 0.004 * at.t and dot(c.n, at.face) > 0.9 then 1 else 0
+      { w: side.x * side.y * same, high: if same > 0.5 then c.v else c.v * 0 - 9, low: if same > 0.5 then c.v else c.v * 0 + 9, v: c.v }
+    let a = one([0, 0]) let b = one([1, 0]) let c = one([0, 1]) let d = one([1, 1])
+    let high = max(max(a.high, b.high), max(c.high, d.high)) let low = min(min(a.low, b.low), min(c.low, d.low))
+    let found = a.w + b.w + c.w + d.w
+    if found > enough and max(high - low) < agree then (a.v * a.w + b.v * b.w + c.v * c.w + d.v * d.w) / max(found, 0.0001) else light(at)
+
 # ---- pictures: a picture to a picture
 luma = c => dot(c, [0.3, 0.6, 0.1])
 # read between pixels
@@ -99,3 +118,28 @@ outline = (width, ink) => pic => xy =>
 film = (exposure = 1) => pic => xy => let x = pic(xy).color * exposure
   let c = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)) screen(c)
 screen = c => let a = sqrt(clamp(c)) let b = sqrt(a) clamp(0.585122 * a + 0.783140 * b - 0.368262 * sqrt(b))
+
+# ---- checking a shape while building it: cheap looks, no lights
+# front, right side, top and corner in one picture, without perspective. `size` is half the height each shows
+sides = (at, size) => xy =>
+  let half = [width / 2, height / 2] let cell = floor(xy / half)
+  let s = (xy - (cell + 0.5) * half) * (4 * size / height)
+  let right = cell.x > 0.5 let low = cell.y > 0.5
+  let f = if low then (if right then normalize([-1, -0.8, -1]) else [0, -1, 0]) else (if right then [-1, 0, 0] else [0, 0, -1])
+  let r = if low then (if right then normalize([1, 0, -1]) else [1, 0, 0]) else (if right then [0, 0, -1] else [1, 0, 0])
+  let u = cross(r, f)
+  { from: at - f * (size * 4) + r * s.x - u * s.y, dir: f }
+# one ray, and no material unless the look asks for it
+plain = (shape, color, far = 200) => ray =>
+  let h = trace(shape, { ...ray, far }) let n = normalize(slope(shape, h.at))
+  if h.hit then { color: color({ p: h.at, n, dir: ray.dir }), depth: h.t, n } else { color: [1, 1, 1], depth: far, n: [0, 0, 0] }
+as_shown = p => xy => screen(p(xy).color ^ 2)
+drawing = (shape, camera) => render(camera, plain(shape, at => [1, 1, 1])) |> (p => store(p)) |> outline(1, [0.05, 0.05, 0.1]) |> as_shown
+clay = (shape, camera) => render(camera, plain(shape, at => [0.8, 0.78, 0.75] * (0.25 + 0.75 * max(-dot(at.n, at.dir), 0)))) |> as_shown
+facing = (shape, camera) => render(camera, plain(shape, at => at.n * 0.5 + 0.5)) |> as_shown
+colours = (shape, camera) => render(camera, plain(shape, at => let m = shape(at.p).look(at) sqrt(m.color + m.glow))) |> (p => store(p)) |> outline(1, [0.05, 0.05, 0.1]) |> as_shown
+# a cut through the shape at height z: inside dark, and a line for every `every` of distance. No rays at all
+cut_through = (shape, at, size, every = 0.25) => xy =>
+  let s = (xy - [width / 2, height / 2]) * (2 * size / height) let d = shape(at + [s.x, -s.y, 0]).d
+  let near = abs(fract(d / every + 0.5) - 0.5) * every / (2 * size / height)
+  screen((if d < 0 then [0.25, 0.3, 0.45] else [0.95, 0.93, 0.88]) * (0.6 + 0.4 * clamp(near)) ^ 2)
