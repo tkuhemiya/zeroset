@@ -20,15 +20,17 @@ impl Note {
 /// Where the rays of group `q` went, one note per kind of ray.
 pub fn note(p: &Plan, w: &Worker, q: usize, out: &mut Vec<Note>) {
     out.clear(); let at = |s: usize| -> &[f32] { &w.st[(q * p.slots + s) * 8..][..8] };
-    for (ri, r) in p.rays.iter().enumerate() { if r.stuff.is_some() { out.push(NONE); continue } let mut n = NONE; for i in 0..8 { if !r.active.iter().all(|&(c, y)| (at(c)[i].to_bits() != 0) == y) { continue } let end = at(r.hits)[i].min(at(r.args[6])[i]); if !(end >= 0.0) { continue } let wide = 0.002 + end * (0.001 + at(r.args[7])[i]);
+    for (ri, r) in p.rays.iter().enumerate() { if !r.seeks() { out.push(NONE); continue } let mut n = NONE; for i in 0..8 { if !r.active.iter().all(|&(c, y)| (at(c)[i].to_bits() != 0) == y) { continue } let end = at(r.hits)[i].min(at(r.args[6])[i]); if !(end >= 0.0) { continue } let wide = 0.002 + end * (0.001 + at(r.args[7])[i]);
             for k in 0..3 { let a = at(r.args[k])[i]; let b = a + at(r.args[k + 3])[i] * end; n.a[k] = n.a[k].min(a - 0.002); n.a[k + 3] = n.a[k + 3].max(a + 0.002); n.b[k] = n.b[k].min(b - wide); n.b[k + 3] = n.b[k + 3].max(b + wide) } if at(r.hits + 1)[i].to_bits() != 0 { n.parts |= 1 << w.ids[ri][q][i] } } out.push(n) }
+    // what the averages noted on their own rays
+    for (r, i) in p.rays.iter().zip(&w.inner) { if let (Some(m), Some(i)) = (&r.many, i) { let _ = m; out.extend_from_slice(&i.gone[q]) } }
 }
 /// A part as it was: its formula's name and its box.
 #[derive(Clone, Copy)] #[repr(C)]
 pub struct Part { pub name: u128, pub lo: [f32; 3], pub hi: [f32; 3], pub pad: [u32; 2] }
 /// Sizes and places inside the file for one picture.
 #[derive(Clone)]
-pub struct Room { pub w: usize, pub h: usize, pub bw: usize, pub bh: usize, sig: usize, parts: usize, surf: usize, notes: usize, listed: usize, img: usize, raw: usize, plane: usize, pub nr: usize, pub nc: usize, answers: [Answers; 2] }
+pub struct Room { pub w: usize, pub h: usize, pub bw: usize, pub bh: usize, sig: usize, parts: usize, surf: usize, notes: usize, listed: usize, img: usize, raw: usize, plane: usize, pub nr: usize, pub nc: usize, own: usize, answers: [Answers; 2] }
 /// What rays found, for the middle of each pixel and for the extra samples: `have` has a bit for each kind of ray and
 /// block. `lanes`: the most rays of one kind in a block, or 0 if nothing is kept.
 #[derive(Clone, Copy)]
@@ -42,10 +44,10 @@ pub struct Snap { _file: Option<std::fs::File>, ptr: *mut u8, len: usize, pub ro
 unsafe impl Sync for Snap {} unsafe impl Send for Snap {}
 impl Drop for Snap { fn drop(&mut self) { unsafe { libc::munmap(self.ptr as _, self.len); } } }
 impl Snap {
-    /// `sizes`: width, height, values, values kept unsmoothed, kinds of ray, samples.
-    pub fn open(path: Option<String>, sizes: &[(usize, usize, usize, usize, usize, usize)], strips: usize) -> Snap {
+    /// `sizes`: width, height, values, values kept unsmoothed, kinds of ray, samples, kinds of ray outside averages.
+    pub fn open(path: Option<String>, sizes: &[(usize, usize, usize, usize, usize, usize, usize)], strips: usize) -> Snap {
         let mut at = 4096; let mut take = |n: usize| { let a = at; at = (at + n).next_multiple_of(4096); a }; let mut h = Hash::new(7); h.add(crate::store::engine() as u64); h.add(strips as u64);
-        let rooms = sizes.iter().map(|&(w, hh, nc, nraw, nr, sm)| { for v in [w, hh, nc, nraw, nr, sm] { h.add(v as u64) } let (bw, bh) = (w.div_ceil(8), hh.div_ceil(8)); let plane = w * hh; Room { w, h: hh, bw, bh, sig: take(16), parts: take(PARTS * nr.max(1) * size_of::<Part>()), surf: take(PARTS * nr.max(1) * 16), notes: take(bw * bh * nr * size_of::<Note>()), listed: take(bw * bh * 8), img: take(plane * 4 * nc), raw: take(plane * 4 * nraw), plane, nr, nc, answers: [64, if sm > 1 && sm <= 8 { 64 * sm } else { 0 }].map(|lanes| { let all = bw * bh * nr; let lanes = if all * (8 + lanes * 9) > MOST { 0 } else { lanes }; let some = lanes.min(1); Answers { have: take(bw * bh * 8 * some), found: take(all * (8 + lanes * 5) * some), near: take(all * lanes * 4), lanes } }) } }).collect(); let strips = take(strips); let len = at; let id = h.get() as u64;
+        let rooms = sizes.iter().map(|&(w, hh, nc, nraw, nr, sm, own)| { for v in [w, hh, nc, nraw, nr, sm, own] { h.add(v as u64) } let (bw, bh) = (w.div_ceil(8), hh.div_ceil(8)); let plane = w * hh; Room { w, h: hh, bw, bh, sig: take(16), parts: take(PARTS * nr.max(1) * size_of::<Part>()), surf: take(PARTS * nr.max(1) * 16), notes: take(bw * bh * nr * size_of::<Note>()), listed: take(bw * bh * 8), img: take(plane * 4 * nc), raw: take(plane * 4 * nraw), plane, nr, nc, own, answers: [64, if sm > 1 && sm <= 8 { 64 * sm } else { 0 }].map(|lanes| { let all = bw * bh * own; let lanes = if all * (8 + lanes * 9) > MOST { 0 } else { lanes }; let some = lanes.min(1); Answers { have: take(bw * bh * 8 * some), found: take(all * (8 + lanes * 5) * some), near: take(all * lanes * 4), lanes } }) } }).collect(); let strips = take(strips); let len = at; let id = h.get() as u64;
         // someone else drawing the same picture? Then draw it without saving
         let file = path.and_then(|p| { let f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&p).expect("can't open the saved picture"); (unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(f) });
         let kept = file.is_some(); let (ptr, ok) = unsafe { match &file { None => (libc::mmap(std::ptr::null_mut(), len, 3, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0), false),
@@ -72,7 +74,7 @@ impl Snap {
     /// A name for what went in, then which part each ray met (255 for none), how far it went, and how close it came.
     #[allow(clippy::mut_from_ref, clippy::type_complexity)] pub fn answer(&self, k: usize, more: bool, ray: usize, block: usize) -> (&mut u64, &mut [u8], &mut [f32], &mut [f32]) { let r = &self.rooms[k]; let a = &r.answers[more as usize]; let i = ray * r.bw * r.bh + block; let at = a.found + i * (8 + a.lanes * 5); (&mut self.arr(at, 1)[0], self.arr(at + 8 + a.lanes * 4, a.lanes), self.arr(at + 8, a.lanes), self.arr(a.near + i * a.lanes * 4, a.lanes)) }
     /// Parts were renumbered: `to` says how.
-    pub fn renumber(&self, k: usize, ray: usize, block: usize, to: &[usize]) { for more in [false, true] { if let Some(h) = self.have(k, more, block) { if *h >> ray & 1 == 1 { for i in self.answer(k, more, ray, block).1 { if *i < 255 { *i = to[*i as usize] as u8 } } } } } }
+    pub fn renumber(&self, k: usize, ray: usize, block: usize, to: &[usize]) { if ray >= self.rooms[k].own { return } for more in [false, true] { if let Some(h) = self.have(k, more, block) { if *h >> ray & 1 == 1 { for i in self.answer(k, more, ray, block).1 { if *i < 255 { *i = to[*i as usize] as u8 } } } } } }
     #[allow(clippy::mut_from_ref)] pub fn bytes(&self, at: usize, n: usize) -> &mut [u8] { self.arr(self.strips + at, n) }
 }
 /// The finished picture, if nothing at all changed since the last run.
@@ -89,7 +91,7 @@ impl Reads {
         for &i in p.used.iter() { let Read(c, at) = p.g.ops[i as usize] else { continue }; let (pic, w) = owner(c as usize); if seen.insert((pic, at), ()).is_some() { continue }
             let xy = if let Add(a, b) = p.g.ops[at as usize] { let row = |i: Id| if let Mul(y, k) = p.g.ops[i as usize] { if p.g.val(k) == Some(w as f32) { Some(y) } else if p.g.val(y) == Some(w as f32) { Some(k) } else { None } } else { None }; row(a).map(|y| (b, y)).or(row(b).map(|y| (a, y))) } else { None };
             // only positions that come straight from the pixel can be bounded
-            let xy = xy.filter(|&(x, y)| p.g.deep(&[x, y], false).iter().all(|&i| !matches!(p.g.ops[i as usize], Hit(..) | Read(..)))).map(|(x, y)| { let v = g.copy(&p.g, &[x, y], false, |g, i| if let Var(k) = p.g.ops[i as usize] { Some(g.raw(Var(P + k))) } else { None }); (v[0], v[1]) }); list.push((pic, xy)) }
+            let xy = xy.filter(|&(x, y)| p.g.deep(&[x, y], false).iter().all(|&i| !matches!(p.g.ops[i as usize], Hit(..) | Read(..) | Var(2..)))).map(|(x, y)| { let v = g.copy(&p.g, &[x, y], false, |g, i| if let Var(k) = p.g.ops[i as usize] { Some(g.raw(Var(P + k))) } else { None }); (v[0], v[1]) }); list.push((pic, xy)) }
         let roots: Vec<Id> = list.iter().filter_map(|l| l.1).flat_map(|l| [l.0, l.1]).collect(); let ord = g.deep(&roots, false); Reads { g, ord, list }
     }
     pub fn any(&self) -> bool { !self.list.is_empty() }

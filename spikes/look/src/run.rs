@@ -9,9 +9,14 @@ pub const BATCH: usize = 64;
 /// Most rays one picture may follow, one after another or side by side. Counters keep the search for
 /// where to look apart from the steps along single rays, so there are two for each.
 pub const RAYS: usize = 64;
-pub struct Worker { pub st: Vec<f32>, tmp: Vec<f32>, pub ids: Vec<Vec<[i32; 8]>>, cache: Vec<Vec<(u64, Arc<Code>)>>, pub steps: [u64; 2 * RAYS], pub evals: [u64; 2 * RAYS], pub no_cull: bool, pub brute: bool, /** How much a step through stuff may miss, as a share of the light. */ pub rough: f32, pub time: [u64; 4], pub each: [u64; RAYS], old: Option<u32>, tune: [f32; 6], bend: bool, skip: [bool; BATCH] }
+pub struct Worker { pub st: Vec<f32>, tmp: Vec<f32>, pub ids: Vec<Vec<[i32; 8]>>, cache: Vec<Vec<(u64, Arc<Code>)>>, pub steps: [u64; 2 * RAYS], pub evals: [u64; 2 * RAYS], pub no_cull: bool, pub brute: bool, /** How much a step through stuff may miss, as a share of the light. */ pub rough: f32, /** How far off an average may be. */ pub fuzz: f32, /** Workers for averages, one for each kind of ray that is one. */ pub bits: u32, pub even: f32, pub inner: Vec<Option<Box<Worker>>>, pub seed: Vec<[u32; 8]>, /** Inside an average: which try each set of 8 is part of, and the seed of whoever is trying. */ pub which: Vec<usize>, pub base: Vec<[u32; 8]>, /** Notes on rays are wanted. */ pub keep: bool, /** Where rays inside an average went, for each set of 8 outside. */ pub gone: Vec<Vec<crate::snap::Note>>, pub tries: u64, pub lanes: u64, pub time: [u64; 4], pub each: [u64; RAYS], old: Option<u32>, tune: [f32; 7], bend: bool, skip: [bool; BATCH] }
 fn tick() -> u64 { unsafe { std::arch::x86_64::_rdtsc() } }
-impl Worker { pub fn new(p: &Plan) -> Worker { Worker { st: vec![0.0; p.slots * 8 * BATCH], tmp: vec![0.0; p.slots * 8], ids: vec![vec![[0; 8]; BATCH]; p.rays.len()], cache: vec![vec![]; p.stages], steps: [0; 2 * RAYS], evals: [0; 2 * RAYS], time: [0; 4], each: [0; RAYS], old: std::env::var("OLD").ok().map(|v| v.parse().unwrap()), tune: { let v = std::env::var("TUNE").unwrap_or("0.4,0.06,0.1,400,2,0.1".into()); let v: Vec<f32> = v.split(',').map(|x| x.parse().unwrap()).collect(); [v[0], v[1], v[2], v[3], v[4], v[5]] }, bend: std::env::var("NO_BEND").is_err() && std::env::var("BRUTE").is_err(), no_cull: std::env::var("NO_CULL").is_ok() || std::env::var("BRUTE").is_ok(), brute: std::env::var("BRUTE").is_ok(), skip: [false; BATCH], rough: std::env::var("ROUGH").map_or(0.03, |v| v.parse().unwrap()) } } }
+impl Worker {
+    /// Which tries averages make depends only on where the pixel is, so a picture comes out the same every time.
+    pub fn seeds(&mut self, n: usize, np: usize) { for q in 0..np { for i in 0..8 { self.seed[q][i] = crate::many::mix(self.st[q * n * 8 + i].to_bits(), self.st[(q * n + 1) * 8 + i].to_bits()) } } }
+    /// Add up what this worker and those inside it did. `f` gets each worker with the number of its first kind of ray.
+    pub fn all(&self, p: &Plan, at: usize, f: &mut dyn FnMut(&Worker, usize)) -> usize { f(self, at); let mut at = at + p.rays.len(); for (r, w) in p.rays.iter().zip(&self.inner) { if let (Some(m), Some(w)) = (&r.many, w) { at = w.all(m, at, f) } } at }
+    pub fn new(p: &Plan) -> Worker { Worker { st: vec![0.0; p.slots * 8 * BATCH], tmp: vec![0.0; p.slots * 8], ids: vec![vec![[0; 8]; BATCH]; p.rays.len()], cache: vec![vec![]; p.stages], steps: [0; 2 * RAYS], evals: [0; 2 * RAYS], time: [0; 4], each: [0; RAYS], old: std::env::var("OLD").ok().map(|v| v.parse().unwrap()), tune: { let v = std::env::var("TUNE").unwrap_or("0.4,0.06,0.1,400,2,0.1,0".into()); let v: Vec<f32> = v.split(',').map(|x| x.parse().unwrap()).collect(); [v[0], v[1], v[2], v[3], v[4], v[5], v[6]] }, bend: std::env::var("NO_BEND").is_err() && std::env::var("BRUTE").is_err(), no_cull: std::env::var("NO_CULL").is_ok() || std::env::var("BRUTE").is_ok(), brute: std::env::var("BRUTE").is_ok(), skip: [false; BATCH], rough: std::env::var("ROUGH").map_or(0.03, |v| v.parse().unwrap()), fuzz: std::env::var("FUZZ").map_or(0.03, |v| v.parse().unwrap()), even: std::env::var("EVEN").map_or(8.0, |v| v.parse().unwrap()), bits: std::env::var("BITS").map_or(3, |v| v.parse().unwrap()), inner: p.rays.iter().map(|r| r.many.as_ref().map(|m| { let mut w = Worker::new(m); w.tune[4] = 1e9; w.tune[6] = 1.2; /* tries of one pixel head the same way: always a bundle */ Box::new(w) })).collect(), seed: vec![[0; 8]; BATCH], which: vec![0; BATCH], base: vec![[0; 8]; BATCH], keep: false, gone: vec![vec![crate::snap::NONE; p.flat().len()]; BATCH], tries: 0, lanes: 0 } } }
 fn get(st: &[f32], p: usize, n: usize, slot: usize) -> F { F::from_slice(&st[(p * n + slot) * 8..]) }
 fn put(st: &mut [f32], p: usize, n: usize, slot: usize, v: F) { v.copy_to_slice(&mut st[(p * n + slot) * 8..][..8]) }
 fn mask(st: &[f32], p: usize, n: usize, slot: usize) -> M { get(st, p, n, slot).to_bits().cast::<i32>().simd_ne(i32x8::splat(0)) }
@@ -40,6 +45,8 @@ fn rays(n: usize, r: &Ray, shape: &Shape, w: &mut Worker, ri: usize, np: usize, 
 fn trace(n: usize, r: &Ray, shape: &Shape, w: &mut Worker, ri: usize, np: usize) { if w.brute || w.old.map_or(r.has_soft, |o| o >> ri & 1 == 1) { follow(n, r, shape, w, ri, np) } else { chase(n, r, shape, w, ri, np) } }
 pub fn batch(p: &Plan, shapes: &[Shape], pics: &[*const f32], w: &mut Worker, np: usize, kept: Option<&Kept>) {
     let n = p.slots;
+    // the pixel's own position picks which tries an average makes there
+    if let Some(k) = kept { w.keep = !k.units.is_empty() }
     for stage in 0..p.stages { let t0 = tick(); 
         for (ri, r) in p.rays.iter().enumerate().filter(|(_, r)| r.level + 1 == stage && !r.outs.is_empty()) { for q in 0..np {
             let hit = mask(&w.st, q, n, r.hits + 1); let mut left = hit.to_bitmask(); let ids = w.ids[ri][q];
@@ -50,7 +57,7 @@ pub fn batch(p: &Plan, shapes: &[Shape], pics: &[*const f32], w: &mut Worker, np
             let c = match w.cache[stage].iter().position(|c| c.0 == key) { Some(i) => i, None => { w.cache[stage].push((key, p.stage(stage, key))); w.cache[stage].len() - 1 } };
             let x = w.st[q * n * 8..].as_mut_ptr(); unsafe { w.cache[stage][c].1.run(x, x, pics.as_ptr()) } }
         w.time[1] += tick() - t1;
-        for (ri, r) in p.rays.iter().enumerate().filter(|(_, r)| r.level == stage) { let t = tick(); if r.stuff.is_some() { crate::stuff::collect(n, r, w, ri, np); w.time[3] += tick() - t } else if let Some(k) = kept { rays(n, r, &shapes[r.shape], w, ri, np, k) } else { trace(n, r, &shapes[r.shape], w, ri, np) } w.each[ri] += tick() - t }
+        for (ri, r) in p.rays.iter().enumerate().filter(|(_, r)| r.level == stage) { let t = tick(); if r.many.is_some() { crate::many::collect(n, r, shapes, pics, w, ri, np) } else if r.stuff.is_some() { crate::stuff::collect(n, r, w, ri, np); w.time[3] += tick() - t } else if let Some(k) = kept { rays(n, r, &shapes[r.shape], w, ri, np, k) } else { trace(n, r, &shapes[r.shape], w, ri, np) } w.each[ri] += tick() - t }
     }
 }
 /// Distance to a part's box: never more than the distance to the part.
@@ -136,7 +143,8 @@ fn chase(n: usize, r: &Ray, shape: &Shape, w: &mut Worker, ri: usize, np: usize)
     let mut groups: Vec<(std::ops::Range<usize>, [(f32, f32); 8])> = vec![];
     for b in 0..np.div_ceil(8) { let qs = b * 8..(b * 8 + 8).min(np); let mut a = none; for q in qs.clone() { for k in 0..8 { a[k] = (a[k].0.min(sets[q][k].0), a[k].1.max(sets[q][k].1)) } } if a[6].1 < 0.0 { continue }
         // rays that spread out are handled in smaller sets
-        let spread = (3..6).map(|k| a[k].1 - a[k].0).fold(0.0, f32::max); let apart = (0..3).map(|k| a[k].1 - a[k].0).fold(0.0, f32::max); if spread > 0.04 || apart > 0.3 { for q in qs { if on[q].any() { groups.push((q..q + 1, sets[q])) } } } else { groups.push((qs, a)) } }
+        let spread = (3..6).map(|k| a[k].1 - a[k].0).fold(0.0, f32::max); let apart = (0..3).map(|k| a[k].1 - a[k].0).fold(0.0, f32::max); // tries of one average already fan out by themselves: a few pixels together are hardly wider
+        let own = qs.clone().filter(|&q| on[q].any()).map(|q| (3..6).map(|k| sets[q][k].1 - sets[q][k].0).fold(0.0, f32::max)).fold(0.0, f32::max); if spread > own.mul_add(w.tune[6], 0.04) || apart > 0.3 { for q in qs { if on[q].any() { groups.push((q..q + 1, sets[q])) } } } else { groups.push((qs, a)) } }
     // region programs pay off for bundles only
     if w.old.is_none() && groups.len() as f32 > np.div_ceil(8) as f32 * w.tune[4] { return follow(n, r, shape, w, ri, np) }
     let mut found: Vec<Vec<Stretch>> = groups.iter().map(|_| vec![]).collect(); let mut rates: Vec<Vec<f32>> = groups.iter().map(|_| vec![]).collect();

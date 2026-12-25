@@ -205,6 +205,31 @@ picture = render(camera([0, -0.6, 7], [0, 0.1, 0], 2), sky |> filled(cloud, 14))
 - Don't step along the ray yourself with `fold`. It is slower by ten times or more, and thin things fall between the steps.
 - `scenes/checks/fire.zs` is a full campfire.
 
+### Soft shadows, rough mirrors, blur: averages
+
+`average(u => value)` is the average of `value` over everything `u` can be. `u` is four numbers, `u.x u.y u.z u.w`, each evenly spread from 0 to 1. Use them to pick one of the many places light can come from or go to, and say what is seen in that one case. The value can be a number, a list, a record, or a yes/no, which gives the share of yes.
+
+```scene
+world = block([0.4, 0.9, 0.4], 0.05) |> move([0, 0.9, 0]) |> paint(matte([0.75, 0.3, 0.15])) |> join((p => p.y) |> paint(matte([0.35, 0.35, 0.35])))
+sky = d => mix([0.5, 0.55, 0.65], [0.1, 0.15, 0.3], clamp(d.y * 2))
+# a square lamp, 1.6 across: how much of it can this place see?
+lit = at =>
+  let light = average(u =>
+    let to = [-3 + 1.6 * (u.x - 0.5), 4.5, 3 + 1.6 * (u.y - 0.5)] - at.p let far = length(to) let d = to / far
+    if trace(world, { from: at.p + at.face * 0.01, dir: d, far }).hit then 0 else clamp(dot(at.n, d)) * 24 / (far * far))
+  { color: at.m.color * ([1, 0.92, 0.8] * light + [0.12, 0.15, 0.2]), depth: at.t, n: at.n }
+shot = see(world, 60, lit, sky)
+picture = render(camera([0, 1.7, 7], [0, 0.6, 0], 2), shot |> lens(0.05, 7)) |> (p => store(p, { smooth: 6 })) |> film(1)
+```
+
+- **A lens:** `shot |> lens(wide, sharp)`, last before `render`. Things `sharp` away from the eye are sharp. Start with `wide` at 0.05. Leave it out while you build, because every edit then redraws everything, and `--see` can't look through it.
+- **A rough mirror:** `average(u => shot({ from: at.p + at.face * 0.01, dir: normalize(reflect(at.dir, at.n) + 0.1 * (u.xyz * 2 - 1)) }).color)`. A bigger number is rougher.
+- **Averages can be inside each other,** and that costs little as long as you only add and scale the inner one. `max`, `if` or a power of an inner average is far slower: do that outside, or last.
+- **The compiler picks how many tries each place needs,** up to 256. Don't loop over tries yourself.
+- **Only rays can depend on `u`, not shapes.** So blur from a moving camera works and blur from a moving object doesn't yet.
+- `trace(..., { soft })` is cheaper than an average and good enough for most sun shadows.
+- `scenes/checks/soft.zs` has all three at once.
+
 ## Trying it
 
 One command changes the scene, draws it, and says what a picture can't show:

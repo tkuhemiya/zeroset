@@ -29,16 +29,21 @@ fn follow(d: &Dist, rays: &[Line]) -> Vec<(f32, bool, f32)> {
 }
 /// Every value of the program at one pixel, rays included. Values that need a stored picture are not a number.
 fn values(g: &G, traces: &[Trace], worlds: &[Dist], xy: [f32; 2], read: &dyn Fn(u16, usize) -> f32) -> Vec<u32> {
-    let mut v = vec![f32::NAN.to_bits(); g.ops.len()]; let f = f32::from_bits; let b = |x: bool| if x { YES } else { 0 };
-    for i in 0..g.ops.len() { let a = |k: Id| v[k as usize]; let x = |k: Id| f(v[k as usize]);
-        let r = match g.ops[i] { Var(k @ 0..=1) => xy[k as usize].to_bits(), Var(_) => f32::NAN.to_bits(), Read(c, i) => if x(i).is_finite() { read(c, x(i).max(0.0) as usize).to_bits() } else { f32::NAN.to_bits() }, C(c) => c, Known(_, p) => a(p),
-            Hit(_, k) if k > 0 => continue,
-            Hit(j, _) if traces[j as usize].stuff.is_some() => { let t = &traces[j as usize]; let q = t.stuff.as_ref().unwrap(); let also: Vec<f32> = q.also.iter().map(|&i| x(i)).collect(); let r = q.plain(t.from.map(x), t.dir.map(x), x(t.far), &also); for k in 0..4 { v[i + k] = r[k].to_bits() } continue }
-            Hit(j, _) => { let t = &traces[j as usize]; let r = Line { from: t.from.map(x), dir: t.dir.map(x), far: x(t.far), soft: x(t.soft) }; let h = follow(&worlds[t.shape], &[r])[0]; let i = t.t as usize; v[i + 1] = b(h.1); v[i + 2] = h.2.min(1.0).to_bits(); v[i] = h.0.to_bits(); continue }
+    let mut v = vec![f32::NAN.to_bits(); g.ops.len()]; for i in 0..g.ops.len() { value(g, traces, worlds, xy, read, &mut v, i) } v
+}
+/// Work out one value, given those before it.
+fn value(g: &G, traces: &[Trace], worlds: &[Dist], xy: [f32; 2], read: &dyn Fn(u16, usize) -> f32, v: &mut Vec<u32>, i: usize) {
+    let f = f32::from_bits; let b = |x: bool| if x { YES } else { 0 }; let a = |k: Id| v[k as usize]; let x = |k: Id| f(v[k as usize]);
+        let r = match g.ops[i] { Var(k @ 0..=1) => xy[k as usize].to_bits(), Var(_) => v[i], Read(c, i) => if x(i).is_finite() { read(c, x(i).max(0.0) as usize).to_bits() } else { f32::NAN.to_bits() }, C(c) => c, Known(_, p) => a(p),
+            Hit(_, k) if k > 0 => return,
+            Hit(j, _) if traces[j as usize].many.is_some() => { let m = traces[j as usize].many.as_ref().unwrap(); let us: Vec<usize> = (0..4).filter_map(|k| g.ops.iter().position(|o| *o == Var(m.u + k))).collect(); let mut sum = vec![0f64; m.roots.len()]; const N: usize = 256;
+                for n in 0..N { for (k, &u) in us.iter().enumerate() { v[u] = crate::many::spot(n, k).to_bits() } for &i in &m.inner { value(g, traces, worlds, xy, read, v, i as usize) } for (s, &r) in sum.iter_mut().zip(&m.roots) { *s += f(v[r as usize]) as f64 } }
+                for (k, s) in sum.iter().enumerate() { v[i + k] = ((s / N as f64) as f32).to_bits() } return }
+            Hit(j, _) if traces[j as usize].stuff.is_some() => { let t = &traces[j as usize]; let q = t.stuff.as_ref().unwrap(); let also: Vec<f32> = q.also.iter().map(|&i| x(i)).collect(); let r = q.plain(t.from.map(x), t.dir.map(x), x(t.far), &also); for k in 0..4 { v[i + k] = r[k].to_bits() } return }
+            Hit(j, _) => { let t = &traces[j as usize]; let r = Line { from: t.from.map(x), dir: t.dir.map(x), far: x(t.far), soft: x(t.soft) }; let h = follow(&worlds[t.shape], &[r])[0]; let i = t.t as usize; v[i + 1] = b(h.1); v[i + 2] = h.2.min(1.0).to_bits(); v[i] = h.0.to_bits(); return }
             Add(p, q) => (x(p) + x(q)).to_bits(), Sub(p, q) => (x(p) - x(q)).to_bits(), Mul(p, q) => (x(p) * x(q)).to_bits(), Div(p, q) => (x(p) / x(q)).to_bits(), Min(p, q) => x(p).min(x(q)).to_bits(), Max(p, q) => x(p).max(x(q)).to_bits(),
             Lt(p, q) => b(x(p) < x(q)), And(p, q) => a(p) & a(q), Or(p, q) => a(p) | a(q), Not(p) => !a(p), Abs(p) => x(p).abs().to_bits(), Sqrt(p) => x(p).max(0.0).sqrt().to_bits(), Round(p) => x(p).round_ties_even().to_bits(), Floor(p) => x(p).floor().to_bits(), Sel(c, p, q) => if a(c) != 0 { a(p) } else { a(q) } };
-        v[i] = r }
-    v
+        v[i] = r
 }
 /// The values that really had a say in the result, given which way each choice went.
 fn live(g: &G, traces: &[Trace], roots: &[Id], v: &[u32]) -> Vec<bool> {
@@ -121,7 +126,7 @@ pub fn report(l: &mut Lang, size: (usize, usize), points: &[[f32; 2]], things: b
     let (w, h) = (size.0 as f32, size.1 as f32); let g = &l.g;
     let hits: Vec<bool> = { let mut v = vec![false; g.ops.len()]; for i in 0..v.len() { v[i] = matches!(g.ops[i], Hit(..)) || g.ops[i].args().into_iter().flatten().any(|a| v[a as usize]) } v };
     // the ray from the eye: one that waits for no other ray. With several, the one whose world has most names
-    let eye = (0..l.traces.len()).filter(|&j| { let t = &l.traces[j]; t.stuff.is_none() && !t.from.iter().chain(&t.dir).any(|&i| hits[i as usize]) }).max_by_key(|&j| (l.named[l.traces[j].shape].len(), usize::MAX - j)).ok_or("this picture follows no ray, so there is nothing in 3D to ask about")?;
+    let eye = (0..l.traces.len()).filter(|&j| { let t = &l.traces[j]; t.seeks() && !t.from.iter().chain(&t.dir).any(|&i| hits[i as usize]) }).max_by_key(|&j| (l.named[l.traces[j].shape].len(), usize::MAX - j)).ok_or("this picture follows no ray, so there is nothing in 3D to ask about")?;
     let world = l.traces[eye].shape; let worlds: Vec<Dist> = l.shapes.iter().map(|s| { let mut d = Dist::new(g, &[s.root]); d.step = 0.9 / d.steepest().clamp(1.0, 6.0); d }).collect();
     // ---- the named things
     let plain = |i: Id| { let o = g.order(&[i], false); (o.iter().any(|&i| matches!(g.ops[i as usize], Var(k) if k >= P)) && !o.iter().any(|&i| matches!(g.ops[i as usize], Hit(..) | Read(..) | Var(0..=1)))).then_some(o.len()) };
@@ -164,7 +169,7 @@ pub fn report(l: &mut Lang, size: (usize, usize), points: &[[f32; 2]], things: b
             for i in 0..aim.len() { if !f[i].1 || mine[i][k].abs() < 0.004 + t_[i] * 0.002 { seen += 1 } else if let Some(x) = front[i] { match by.iter_mut().find(|b| b.0 == x) { Some(b) => b.1 += 1, None => by.push((x, 1)) } } } by.sort_by_key(|b| std::cmp::Reverse(b.1)); let n = aim.len().max(1) as f32;
             let _ = look[k].set((seen as f32 / n, aim.len() as f32 / kept.len().max(1) as f32, by.iter().take(2).map(|b| (all_[b.0].name.clone(), b.1 as f32 / n)).collect(), (b[0] < b[2]).then_some(b))); });
         let look: Vec<_> = look.into_iter().map(|x| x.into_inner().unwrap()).collect(); let ids: Vec<i32> = rows.iter().flat_map(|r| r.get().unwrap().0.clone()).collect();
-        if see { if !straight { return Err("--see needs a camera whose rays all start at one point and don't bend".into()) } return Ok(seen_text(&all, &look, &ids.iter().map(|&i| if i >= 0 { all[i as usize].twin as i32 } else { i }).collect::<Vec<_>>(), (gw, gh), size, &c[0], eye_world, &solid, every.as_ref(), threads)) }
+        if see { if !straight { return Err("--see needs a camera whose rays all start at one point and don't bend. If the picture uses `lens`, leave it out while asking".into()) } return Ok(seen_text(&all, &look, &ids.iter().map(|&i| if i >= 0 { all[i as usize].twin as i32 } else { i }).collect::<Vec<_>>(), (gw, gh), size, &c[0], eye_world, &solid, every.as_ref(), threads)) }
         write!(out, ",\"straight\":{straight},\"eye\":{},\"world_ops\":{},\"step\":{step},\"grid\":[{gw},{gh}],\"ids\":{ids:?},\"things\":[", list(&c[0].from), g.order(&[l.shapes[world].root], false).len()).unwrap();
         for (k, t) in all.iter().enumerate() { let x = &look[k]; write!(out, "{}{{\"name\":\"{}\",\"up\":{},\"depth\":{},\"ops\":{},\"lo\":{},\"hi\":{},\"points\":{},\"hole\":{},\"cut\":{},\"seen\":{},\"in_view\":{},\"blocked\":[{}],\"screen\":{}}}", if k > 0 { "," } else { "" }, t.name, t.up.map_or("null".into(), |u| u.to_string()), t.depth, t.ops, list(&t.lo), list(&t.hi), t.pts.len(), t.hole, t.cut.as_ref().map_or("null".into(), |c| format!("[\"{}\",{:.3}]", c.0, c.1)), text(x.0), text(x.1), x.2.iter().map(|b| format!("[\"{}\",{:.3}]", b.0, b.1)).collect::<Vec<_>>().join(","), x.3.map_or("null".into(), |b| list(&b))).unwrap() }
         out.push(']');
@@ -175,7 +180,7 @@ pub fn report(l: &mut Lang, size: (usize, usize), points: &[[f32; 2]], things: b
     for (n, xy) in points.iter().enumerate() { let v = values(g, &l.traces, &worlds, [xy[0] + 0.5, xy[1] + 0.5], &|_, _| f32::NAN); let on = live(g, &l.traces, &roots, &v); let x = |i: Id| f32::from_bits(v[i as usize]); let hit = |t: &Trace| v[t.t as usize + 1] != 0; let at = |t: &Trace| -> P3 { std::array::from_fn(|k| x(t.from[k]) + x(t.dir[k]) * x(t.t)) };
         let path = |k: Option<usize>| -> String { let mut s = vec![]; let mut u = k; while let Some(x) = u { s.push(all[x].name.clone()); u = all[x].up } s.reverse(); s.join(" > ") };
         write!(out, "{}{{\"xy\":{},\"hit\":{},\"t\":{},\"at\":{},\"facing\":{},\"thing\":\"{}\",\"rays\":[", if n > 0 { "," } else { "" }, list(xy), hit(tr), text(x(tr.t)), list(&at(tr)), list(&{ let (p, e) = (at(tr), 0.002); let q: Vec<P3> = (0..6).map(|i| { let mut q = p; q[i / 2] += if i % 2 == 0 { e } else { -e }; q }).collect(); let v = worlds[world].one(&q); let n = [v[0] - v[1], v[2] - v[3], v[4] - v[5]]; let s = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-9); n.map(|x| x / s) }), if hit(tr) { path(who(&[at(tr)], &[x(tr.t)])[0]) } else { String::new() }).unwrap();
-        let mut first = true; for (j, t) in l.traces.iter().enumerate() { if j == eye || t.stuff.is_some() || !(0..3).any(|k| on[t.t as usize + k]) { continue } let what = if hit(t) && t.shape == world { path(who(&[at(t)], &[x(t.t)])[0]) } else { String::new() }; write!(out, "{}{{\"name\":\"{}\",\"hit\":{},\"t\":{},\"far\":{},\"near\":{},\"thing\":\"{what}\"}}", if first { "" } else { "," }, t.name, hit(t), text(x(t.t)), text(x(t.far)), text(x(t.t + 2))).unwrap(); first = false }
+        let mut first = true; for (j, t) in l.traces.iter().enumerate() { if j == eye || !t.seeks() || !(0..3).any(|k| on[t.t as usize + k]) { continue } let what = if hit(t) && t.shape == world { path(who(&[at(t)], &[x(t.t)])[0]) } else { String::new() }; write!(out, "{}{{\"name\":\"{}\",\"hit\":{},\"t\":{},\"far\":{},\"near\":{},\"thing\":\"{what}\"}}", if first { "" } else { "," }, t.name, hit(t), text(x(t.t)), text(x(t.far)), text(x(t.t + 2))).unwrap(); first = false }
         out.push_str("],\"values\":["); let mut first = true; let mut done: Vec<&str> = vec![];
         for (name, _) in &l.values { if done.contains(&name.as_str()) { continue } done.push(name); let same: Vec<&Vec<Id>> = l.values.iter().filter(|y| y.0 == *name).map(|y| &y.1).filter(|ids| ids.iter().any(|&i| hits[i as usize] && on[i as usize])).collect(); if same.is_empty() || same.len() > 2 { continue }
             for ids in same { let q: Vec<f32> = ids.iter().map(|&i| x(i)).collect(); if q.iter().any(|v| !v.is_finite()) { continue } write!(out, "{}[\"{name}\",{}]", if first { "" } else { "," }, list(&q)).unwrap(); first = false } }

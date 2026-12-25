@@ -149,6 +149,11 @@ see = (world, far, shade, sky) => ray =>
 # share of light lost per length there, and the light given per length. It is looked for up to `far` from the eye
 filled = (stuff, far) => shot => ray => let s = shot(ray) let g = gather(stuff, { from: ray.from, dir: ray.dir, far: min(s.depth, far) })
   { ...s, color: s.color * g.left + g.light }
+# a real lens: things `sharp` away from the eye are sharp, and the rest blurs more the wider the lens is. Put it last, before `render`
+lens = (wide, sharp) => shot => ray =>
+  let r = normalize(cross(ray.dir, [0, 1, 0.001])) let up = cross(r, ray.dir)
+  average(u => let out = wide * sqrt(u.x) let off = out * (r * cos(2 * pi * u.y) + up * sin(2 * pi * u.y))
+    shot({ from: ray.from + off, dir: normalize(ray.dir * sharp - off) }))
 # light in the air inside a cone that opens downwards from `tip`. `wide` is its radius one unit below the tip.
 # `thick` says how much light a point in it sends back: a number, or a list for colour. Added up at 24 points along the ray
 shaft = (tip, wide, bottom, thick) => (ray, depth) =>

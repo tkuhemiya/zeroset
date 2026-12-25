@@ -31,6 +31,10 @@ Test results that should shape the real engine. Only things the code can't tell 
 - **Saved shadows could help camera moves; saved empty space can't.** Telling every ray where it will land cut total work by only 1.7x, mostly from sun shadows. That is about the ceiling while every surface is still found exactly.
 - **Saved ray answers work.** For each 8x8 block and kind of ray, the engine keeps a hash of what went in and what came out. A ray is followed again only if its input changed or something moved near its path. At 1080p, before and after: sun colour 879 to 287 ms, sand colour 527 to 164, fog 745 to 282, sun direction 905 to 567, moving the ruin 246 to 175. The camera gains nothing. `check_edits.py` compares long chains of edits with drawing from scratch.
 - **`gather` skips and stretches.** A region program proves where a bundle of rays meets nothing. Elsewhere each step looks at three points and is as long as the stuff there allows. Errors against 4096 plain steps: 0.03 levels of 255 on average. My own hand-written loop had the sign of the loss wrong and still looked fine, which is one more reason for the compiler to do it.
+- **An average of averages is one average.** With a lens, a rough mirror and a big lamp inside each other, tries multiply. If the inner average is only added and scaled, one inner try for each outer try gives the same answer. The compiler checks that and does it: 6.2 s became 0.97 s at 1280x720, with a stricter limit for stopping.
+- **Neighbouring pixels should make the same try together.** Their rays then run side by side and share the work. A small random nudge per pixel hides that the tries are shared.
+- **Stopping early shows as contour lines.** Eight tries that agree can still all miss a thin edge. The limit was set by comparing with 1024 tries, not by eye.
+- **Work out only what is read.** Depth and facing were averaged through the lens although nothing used them. Leaving them out halved the time.
 - **Measure before building.** A `place` primitive for moves sounded right, but analysis was only 14 ms of 220.
 - **Setup alone takes 13-25 ms,** several times the whole preview target.
 
