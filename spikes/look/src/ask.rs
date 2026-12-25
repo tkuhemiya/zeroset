@@ -71,6 +71,14 @@ struct Thing { name: String, up: Option<usize>, depth: usize, d: Id, ops: usize,
 fn text(v: f32) -> String { if v.is_finite() { format!("{v:.4}") } else { "null".into() } }
 fn list(v: &[f32]) -> String { format!("[{}]", v.iter().map(|x| text(*x)).collect::<Vec<_>>().join(",")) }
 
+/// The value of an expression, as text. Rays are followed, but nothing is drawn.
+pub fn print(l: &mut Lang, src: &str) -> Result<String, String> {
+    let v = l.answer(src)?; let ids = Lang::numbers(&v); let need = |l: &Lang, ids: &[Id]| l.g.order(ids, true); let mut all = need(l, &ids);
+    for t in &l.traces { if all.iter().any(|&i| (t.t..t.t + 3).contains(&i)) { let more: Vec<Id> = t.from.iter().chain(&t.dir).chain([&t.far, &t.soft]).copied().collect(); all.extend(need(l, &more)) } }
+    if all.iter().any(|&i| matches!(l.g.ops[i as usize], Read(..))) { return Err(format!("`{src}` reads a stored picture, and that only exists while drawing. Ask for something from before `render` or `store`")) }
+    let worlds: Vec<Dist> = l.shapes.iter().map(|s| { let mut d = Dist::new(&l.g, &[s.root]); d.step = 0.9 / d.steepest().clamp(1.0, 6.0); d }).collect(); let x = values(&l.g, &l.traces, &worlds, [f32::NAN; 2]); Ok(l.write(&v, &x, 0))
+}
+
 pub fn report(l: &mut Lang, size: (usize, usize), points: &[[f32; 2]], things: bool, threads: usize) -> Result<String, String> {
     let (w, h) = (size.0 as f32, size.1 as f32); let g = &l.g;
     let hits: Vec<bool> = { let mut v = vec![false; g.ops.len()]; for i in 0..v.len() { v[i] = matches!(g.ops[i], Hit(..)) || g.ops[i].args().into_iter().flatten().any(|a| v[a as usize]) } v };

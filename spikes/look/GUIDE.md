@@ -184,6 +184,19 @@ END
 - **The first time,** add `--shape 1200x800 --out folder`. Both are remembered. Each try is shown beside the one before, so you can see whether a change helped. If not, `--undo`.
 - **`can't be seen: ...`** names things that are hidden, outside the picture, or cut away by a surrounding box. Some are meant to be, like the back of a barn. If one isn't, fix it now, because it won't show in the picture.
 
+### Answers as text
+
+A program is a set of named values, and a picture is only one way to see them. `--print` works out any expression that uses your names, and writes the answer the way the language writes it. Nothing is drawn, so it takes a few milliseconds.
+
+```bash
+target/release/look-spike scenes/frosted.zs --size 600x600 --print 'view([300, 300])' --print 'list(5, i => barrel([i * 0.3, 1, 0]))'
+```
+
+- `list(count, i => ...)` makes a table: a value for each `i`, counting from 0.
+- `--time 1.5` asks at that moment.
+- A distance below 0 is inside the shape. `trace` says where a ray lands.
+- Anything that comes after `render` or `store` can't be printed yet. A `false` that never depended on a ray prints as `0`.
+
 Ask for facts before you guess from a picture:
 
 - **Why is it dark, or the wrong colour?** `--at goose_body` or `--at 640,300`. It says what is there, which way it faces, every `let` value from your light and looks that counted there, and whether each light ray got through or what blocked it.

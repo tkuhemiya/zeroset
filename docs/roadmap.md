@@ -2,6 +2,22 @@
 
 **Goal: the fastest possible rendering of any game visual, on a CPU, from scenes written as pure math by AI agents.** Time comes before everything else, including file size, memory and the length of a first run.
 
+## What must be true at the end
+
+This project is a language, and a compiler that turns it into images, video and text. Agents are who we expect to write the code. How they are prompted, and their taste, are not our concern, and neither is copying pictures: that's only one way to test.
+
+| # | Requirement | It fails if | December 2026 |
+|---|---|---|---|
+| 1 | **The language can describe anything you can see.** No built-in shapes, materials or effects. | A new kind of scene needs a compiler change. Test: ten scenes unlike any we've tried. | failing: glass needed engine fixes |
+| 2 | **The same code makes images and video.** Time is just another input. | A scene must be rewritten to move, or 1080p video runs below 30 fps. | failing: 11-13 fps on a simple scene |
+| 3 | **The compiler never changes the meaning.** | Any visible difference from the slow, exact version. | close: under 1% of pixels differ |
+| 4 | **An edit is nearly instant.** | It misses the speed targets below. | failing: 216 ms to move an object, target 50 ms |
+| 5 | **The language is small and hard to get wrong.** | It doesn't fit in one short guide, or code written from that guide often fails to compile. | partly: failure rate not measured |
+| 6 | **The compiler explains itself:** where an error is and how to fix it, why a pixel looks as it does, what makes a scene slow. | Someone has to guess, or write their own script to find out. | partly: doesn't say what's slow |
+| 7 | **Anything a program works out can come out as text,** in the language's own notation. | A named value can't be printed, or its text can't be pasted back into a program. | partly: `--print` works for values, not for finished pixels or functions |
+
+Every test run of the language names the requirement it tests.
+
 ## Settled
 
 - No built-in shapes, materials, lights or effects. They are all library code in our language, and so are quality settings.
@@ -16,8 +32,8 @@ We are at step 1. Everything in `spikes/` is test code.
 
 1. **Prove it's useful.** An agent builds three very different scenes from scratch: a character, a room interior, and fire or smoke.
    *Done when:* the pictures are good, we know what the language is missing, and each scene has a timing. These become the speed tests for every later step.
-   *Now:* a small model is painting a barn at night from a reference picture, to test the language and the loop.
-2. **Lock the decisions.** Language rules, colour, speed targets, and the commands `check`, `image`, `video`, `probe` and `cost`.
+   *Now:* a barn, a glass bottle, a car and a frosted plastic object are drawn, and small models test the language by writing scenes in it.
+2. **Lock the decisions.** Language rules, colour, speed targets, and the commands `check`, `image`, `video`, `print`, `probe` and `cost`.
    *Done when:* one short spec is agreed.
 3. **Build the real engine.** First decide between Rust and [Blood](https://blood-lang.org), which was close to Rust in speed but too young in December 2026. Then `check`, `image`, `probe`, `cost` and saved work.
    *Done when:* it matches a slow exact version on every test scene and is no slower than the spike.

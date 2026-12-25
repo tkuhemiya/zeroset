@@ -140,6 +140,8 @@ impl Lang {
                     "sum" => { let V::L(l) = &v[0] else { return Err(format!("line {ln}: `sum` needs a list")) }; let mut r = l[0].clone(); for x in &l[1..] { r = self.zip(&r, x, ln, &mut |g, p, q| g.op(Add(p, q)))? } Ok(r) }
                     // fold(count, start, (so_far, i) => ...) or fold(list, start, (so_far, item) => ...): the only loop, and its length is known in advance
                     "fold" => { need(3)?; if let V::L(l) = &v[0] { let mut r = v[1].clone(); for x in l.iter() { r = self.call(&v[2], vec![(None, r), (None, x.clone())], ln)? } return Ok(r) } let n = self.num(&v[0], ln)?; let n = self.g.val(n).ok_or(format!("line {ln}: a loop's length must be known in advance"))? as usize; if n > 256 { return Err(format!("line {ln}: {n} rounds is over the limit of 256")) } let mut r = v[1].clone(); for i in 0..n { let i = V::N(self.g.c(i as f32)); r = self.call(&v[2], vec![(None, r), (None, i)], ln)? } Ok(r) }
+                    // list(count, i => ...): a value for each i, counting from 0
+                    "list" => { need(2)?; let n = self.num(&v[0], ln)?; let n = self.g.val(n).ok_or(format!("line {ln}: a list's length must be known in advance"))? as usize; if n > 256 { return Err(format!("line {ln}: {n} items is over the limit of 256")) } Ok(V::L(Rc::new((0..n).map(|i| { let i = V::N(self.g.c(i as f32)); self.call(&v[1], vec![(None, i)], ln) }).collect::<R<_>>()?))) }
                     "known" => { need(2)?; let V::R(m) = &v[1] else { return Err(format!("line {ln}: `known` needs a record of facts")) }; Ok(V::Fact(Rc::new(v[0].clone()), m.clone())) }
                     "slope" => { need(2)?; let d = self.dist(&v[0], ln)?; let at = self.vec3(&v[1], ln)?; let s = self.g.slopes(d); Ok(Self::list(self.g.at(&s, at))) }
                     "trace" => { need(2)?; let d = self.dist(&v[0], ln)?; let shape = match self.shapes.iter().position(|s| s.root == d) { Some(k) => k, None => { self.shapes.push(Shape { root: d }); if self.ask { self.named.push(vec![]); self.noting = true; let r = self.dist(&v[0], ln); self.noting = false; r?; } self.shapes.len() - 1 } };
@@ -153,8 +155,21 @@ impl Lang {
             v => Err(format!("line {ln}: expected a function, got {}", kind(v))),
         }
     }
+    fn names(&self) -> R<()> { let mut lost = vec![]; for n in &self.scene { self.unknown(&self.global[n], &mut vec![], &mut lost) } if lost.is_empty() { Ok(()) } else { Err(lost.join("\n")) } }
+    /// Work out one expression that may use every name of the scene.
+    pub fn answer(&mut self, src: &str) -> R<V> { self.names()?; let tag = |e: String| if e.starts_with("line 1000") { e } else { format!("in `{src}`: {}", e.split_once(": ").map_or(&*e, |x| x.1)) }; let mut p = Pr { t: lex(&format!(" {}", src.replace('\n', " "))).map_err(tag)?, i: 0 }; let e = p.expr().map_err(tag)?; if p.i < p.t.len() { return Err(format!("in `{src}`: there is something left over after the first value")) }
+        let mut lost = vec![]; self.unknown(&e, &mut vec![], &mut lost); if let Some(e) = lost.pop() { return Err(tag(e)) } self.ev(&e, &None).map_err(tag) }
+    /// Every number in a value.
+    pub fn numbers(v: &V) -> Vec<Id> { let mut f = vec![]; Self::flat(v, "", &mut f); f.into_iter().map(|x| x.1).collect() }
+    /// A value written the way the language writes it. `x`: what each number came out as.
+    pub fn write(&self, v: &V, x: &[u32], deep: usize) -> String { match v {
+        V::N(i) => { let b = x[*i as usize]; let f = f32::from_bits(b); if b == YES { "true".into() } else if b == 0 && self.truth(*i) { "false".into() } else if !f.is_finite() || f == 0.0 { if f == 0.0 { "0".into() } else { format!("{f}") } } else { let n = (5 - f.abs().log10().floor() as i32).clamp(0, 30) as usize; let s = format!("{f:.n$}"); if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').into() } else { s } } }
+        V::L(l) => { let s: Vec<String> = l.iter().map(|v| self.write(v, x, deep + 1)).collect(); if l.iter().all(|v| matches!(v, V::N(_))) || s.iter().map(|s| s.len() + 2).sum::<usize>() < 60 { format!("[{}]", s.join(", ")) } else { let pad = "  ".repeat(deep + 1); format!("[\n{pad}{}\n{}]", s.join(&format!(",\n{pad}")), "  ".repeat(deep)) } }
+        V::R(m) => { let s: Vec<String> = m.iter().map(|(k, v)| format!("{k}: {}", self.write(v, x, deep + 1))).collect(); if s.iter().map(|s| s.len() + 2).sum::<usize>() < 100 && !s.iter().any(|s| s.contains('\n')) { format!("{{ {} }}", s.join(", ")) } else { let pad = "  ".repeat(deep + 1); format!("{{\n{pad}{}\n{}}}", s.join(&format!(",\n{pad}")), "  ".repeat(deep)) } }
+        V::F(c) => format!("({}) => ...", c.p.iter().map(|p| if p.1.is_some() { format!("{} = ...", p.0) } else { p.0.clone() }).collect::<Vec<_>>().join(", ")), V::Fact(f, _) => self.write(f, x, deep), V::Pick(_, a, _) => self.write(a, x, deep), V::B(n) => n.to_string(), V::Pic(_) => "(pixel) => ...".into() } }
+    fn truth(&self, i: Id) -> bool { match self.g.ops[i as usize] { Lt(..) | And(..) | Or(..) | Not(_) | Hit(_, 1) => true, Sel(_, a, b) => self.truth(a) || self.truth(b), _ => false } }
     /// Run the program: `picture` is stored as the last picture.
-    pub fn run(&mut self, name: &str) -> R<()> { let mut lost = vec![]; for n in &self.scene { self.unknown(&self.global[n], &mut vec![], &mut lost) } if !lost.is_empty() { return Err(lost.join("\n")) } let p = self.global(name, 0)?; self.call(&V::B("store"), vec![(None, p)], 0)?; Ok(()) }
+    pub fn run(&mut self, name: &str) -> R<()> { self.names()?; let p = self.global(name, 0)?; self.call(&V::B("store"), vec![(None, p)], 0)?; Ok(()) }
 }
 fn rebuild(pre: &str, keys: &[(String, usize)], vals: &HashMap<String, Id>) -> V {
     if let Some(&i) = vals.get(pre) { return V::N(i) }
