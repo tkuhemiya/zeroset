@@ -66,6 +66,13 @@ From a hatchback in ink (a fresh Haiku, 81 tries, one drawn reference):
 - **The average difference misleads near the end.** It got worse for changes that looked better, and couldn't see lights or lettering.
 - **Examples are copied over warnings.** It read that `screen` is wrong for picked colours, then copied an example that used it. Eight tries went by with every colour off.
 
+From the same hatchback again, now with curves and `--overlay` (another fresh Haiku, 64 edits):
+
+- **An extra way to look can replace the main one.** It used `--overlay` for almost every edit and never saw both pictures side by side, because that mode skipped them. Outlines are now a third picture in every try.
+- **A thick pen hides good work.** The "6" on the door looked like a smudge, and a thinner line made it readable with no other change.
+- **Agents report what they meant to draw.** It said 80 tries and a white 6. The record says 64 edits, and the 6 couldn't be read. Counts come from logs, and results from pictures.
+- **Both cars lost tries to a guessed camera.** `--fit` now works it out from a few matching points.
+
 ## What glass taught the engine
 
 The first real glass scene drew 17% of its pixels wrong. Three faults, all fixed:

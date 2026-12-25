@@ -56,7 +56,7 @@ picture = painted(canvas
 
 Here y goes up. A shape takes a 3D point and gives a distance. `paint` gives it a look, and `join` puts painted shapes together. `scenes/islands.zs` is a full example with fog, glow, water and trees.
 
-- **Shapes:** `ball(r)`, `egg([x, y, z])`, `block([x, y, z], round)`, `rod(r, h)`, `ring(big, r)`, and `line(a, b, r)` and `path(points, r)` with 3D points. Sizes are from the middle, so `block([1, 1, 1])` is 2 wide.
+- **Shapes:** `ball(r)`, `egg([x, y, z])`, `block([x, y, z], round)`, `rod(r, h)`, `ring(big, r)`, and `line(a, b, r)` and `path(points, r)` with 3D points. Sizes are from the middle, so `block([1, 1, 1])` is 2 wide, and `round` is added on the outside.
 - **From flat shapes:** `extrude(flat, half_depth, round)` pushes a flat shape such as `polygon` out along z. `lathe(flat)` spins it around the y axis, with x as the distance from the axis.
 - **Combining:** `a |> blend(k, b)` melts two shapes together, which suits bodies and necks. `cut(b)` takes one away. `any([shapes])` puts unpainted shapes together.
 - **Placing:** `move([x, y, z])`, `spin(angle)` around y, `tilt(angle)` around z, `nod(angle)` around x, `grown(size)`, or `scaled(size)` for painted things, `mirrored` (a copy on both sides of x = 0).
@@ -106,7 +106,7 @@ arch = p => max(length(p.xy - wheel_at) - 0.38, 0.5 - abs(p.z))
 picture = clay(hull_shape |> cut(arch), sides([0, 0.6, 0], 2.2))
 ```
 
-- **`curve(points, round)`** gives a smooth line through a few `[x, y]` points, left to right. Small `round` leaves creases, large gives sweeps.
+- **`curve(points, round)`** gives a smooth line through a few `[x, y]` points, left to right. Small `round` leaves creases, large gives sweeps. For an angular body use 0.03 to 0.06, or it turns into an egg.
 - **`hull(from, to, top, bottom, side, round)`** is a body lying along x. `top(x, z)` and `bottom(x, z)` are heights, `side(x, y)` is how wide it is at that height. z counts from the middle, so both sides match.
 - **Shape it by adding to those lines.** `- 0.15 * z * z` crowns a roof. `+ 0.2 * bump(x - 1, 0.7) * bump(z - 0.6, 0.3)` raises a fender. `- 0.3 * max(y - 0.6, 0)` leans the windows inward.
 - Join a cabin to a lower body with `blend(0.1, cabin)`. Cut arches, vents and grilles after that.
@@ -117,7 +117,7 @@ picture = clay(hull_shape |> cut(arch), sides([0, 0.6, 0], 2.2))
 
 ### Drawn with ink
 
-`outline(width, ink, inside)` adds ink where depth or direction jumps, and with `inside` above 0 also where colours meet. Give flat colours without lights, in two or three tones by which way a surface faces. **Colours picked from a picture are already screen colours, so end with `clamp(p(xy).color)` and not with `screen` or `film`.** The background needs `n: [0, 1, 0]` and a floor the same `depth` as the sky, or ink marks the horizon.
+`outline(width, ink, inside)` adds ink where depth or direction jumps, and with `inside` above 0 also where colours meet. `width` 0.8 is a fine pen, 2 a thick one. Thick ink swallows small things such as letters. Give flat colours without lights, in two or three tones by which way a surface faces. **Colours picked from a picture are already screen colours, so end with `clamp(p(xy).color)` and not with `screen` or `film`.** The background needs `n: [0, 1, 0]` and a floor the same `depth` as the sky, or ink marks the horizon.
 
 ### Glass, liquid, polished metal
 
@@ -172,7 +172,9 @@ Ask for facts before you guess from a picture:
 - **A closer look:** `--zoom goose_body` finds the thing by itself. `--zoom left,top,right,bottom` takes an area.
 - **Its shape from all sides:** `--picture name` with `clay(shape, sides(...))`. `--views from_left from_above` shows other cameras.
 - **Movement:** `--times 0 0.5 1` shows those moments side by side, for a scene that uses `time`.
-- **Right place, right size?** `--overlay` draws the outlines of both pictures over each other, the reference in red. Use it early: it shows at once what is too big, too high or missing. After each draw, `furthest off` names the areas to `--zoom`. The average difference can't judge small things, so trust your eyes there.
+- **Right place, right size?** Every try shows three pictures: the reference, ours, and both outlines on top of each other. Read all three. `furthest off` names the areas to `--zoom`. The average difference can't judge small things, so trust your eyes there.
+- **The camera:** don't guess it. `--fit 640,700=1.2,0.3,0.8 ...` takes at least 4 reference pixels, each with the point of your model that belongs there, and prints the camera. Wheels' middles, roof corners and lamps are good points. If one point stays far off, move that part. A bigger zoom number makes things bigger.
+- **Before you say it's done,** `--zoom` on every small thing you made. Lettering and lamps are often a smudge that only looks right in your notes.
 - **Reference colours:** `--pick x,y x,y`.
 
 Pictures are for judging how it looks. Facts are for finding out where things are and why light does what it does. Names come from your definitions, so give things names worth reading.

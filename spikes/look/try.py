@@ -11,7 +11,7 @@
   --list [name ...]        every named thing: how much of it is seen, what hides it, where it is on screen and in the world, its colour
   --at 200,600 roof        what is at a pixel (or on a thing): its place, colour, light values, and what blocks each light ray
   --zoom 640,130,1070,340  a closer look at one area (reference pixels), or at a thing by name: --zoom goose
-  --overlay                the outlines of both pictures on top of each other: red is the reference, blue is ours. Best for size, place and shape
+  --fit 640,700=1.2,0.3,0.8 ...   solves the camera: at least 4 reference pixels and the points of your model (x,y,z) that belong there, best spread out in depth
   --views from_left ...    the main picture and other cameras in one sheet
   --picture beam           use another definition as the picture
   --times 0 0.5 1          the scene at several moments in one sheet (`time` in the scene)
@@ -24,7 +24,7 @@ import numpy as np
 signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # so `| head` ends this quietly
 here = os.path.dirname(os.path.abspath(__file__)); a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 a.add_argument('scene'); a.add_argument('--ref'); a.add_argument('--out'); a.add_argument('--edit', action='store_true'); a.add_argument('--undo', action='store_true'); a.add_argument('--list', nargs='*'); a.add_argument('--at', nargs='+')
-a.add_argument('--picture', default='picture'); a.add_argument('--zoom'); a.add_argument('--views', nargs='+'); a.add_argument('--pick', nargs='+', default=[]); a.add_argument('--height', type=int, default=750); a.add_argument('--note', default=''); a.add_argument('--times', nargs='+'); a.add_argument('--shape'); a.add_argument('--overlay', action='store_true')
+a.add_argument('--picture', default='picture'); a.add_argument('--zoom'); a.add_argument('--views', nargs='+'); a.add_argument('--pick', nargs='+', default=[]); a.add_argument('--height', type=int, default=750); a.add_argument('--note', default=''); a.add_argument('--times', nargs='+'); a.add_argument('--shape'); a.add_argument('--overlay', action='store_true', help=argparse.SUPPRESS); a.add_argument('--fit', nargs='+')
 o = a.parse_args(); mind = os.path.join(here, 'target/try.json'); kept = json.load(open(mind)) if os.path.exists(mind) else {}; mine = kept.setdefault(os.path.abspath(o.scene), {})
 for k in ('ref', 'out', 'shape'):
     if getattr(o, k): mine[k] = getattr(o, k) if k == 'shape' else os.path.abspath(getattr(o, k))
@@ -132,17 +132,32 @@ if o.list is not None:
     sys.exit()
 
 t = time.time()
-if o.overlay:
-    if not ref: sys.exit('There is no reference to lay over. Name it once: --ref picture.png')
-    wait(run('--picture', o.picture, size=(W, H), out=raw)); f = os.path.join(o.out, 'overlay.png')
-    def lines_of(im):
-        v = np.asarray(im.convert('RGB').filter(ImageFilter.GaussianBlur(H / 700)), float); e = np.zeros(v.shape[:2])
-        e[1:-1, 1:-1] = np.maximum(np.abs(v[1:-1, 2:] - v[1:-1, :-2]).max(2), np.abs(v[2:, 1:-1] - v[:-2, 1:-1]).max(2)); return np.clip(e / 35 - .3, 0, 1)[..., None]
-    page = np.full((H, W, 3), 255.) - lines_of(ref) * [0, 200, 200] - lines_of(Image.open(raw).resize((W, H))) * [200, 130, 0]
-    s = max(1, min(1400 / W, 1100 / H)); im = Image.fromarray(np.clip(page, 0, 255).astype('uint8')).resize((round(W * s), round(H * s))); g = ImageDraw.Draw(im)
-    for v in range(0, W, 100): g.line((v * s, 0, v * s, 8), 'black'); g.text((v * s + 2, 0), str(v), 'black')
-    for v in range(0, H, 100): g.line((0, v * s, 8, v * s), 'black'); g.text((2, v * s), str(v), 'black')
-    im.save(f); print(f'red is the reference, blue is ours. Look at {f}'); sys.exit()
+def lines_of(im):  # where colours change, 0 to 1
+    v = np.asarray(im.convert('RGB').filter(ImageFilter.GaussianBlur(max(im.height, 600) / 900)), float); e = np.zeros(v.shape[:2])
+    e[1:-1, 1:-1] = np.maximum(np.abs(v[1:-1, 2:] - v[1:-1, :-2]).max(2), np.abs(v[2:, 1:-1] - v[:-2, 1:-1]).max(2)); return np.clip(e / 35 - .3, 0, 1)[..., None]
+if o.fit:
+    # the library's camera(from, to, zoom): a pixel is the middle plus zoom * height / 2 * (side, up) / depth
+    pts = [([float(v) for v in q.split('=')[1].split(',')], [float(v) for v in q.split('=')[0].split(',')]) for q in o.fit]; X = np.array([q[0] for q in pts]); Y = np.array([q[1] for q in pts])
+    if len(pts) < 4: sys.exit('Give at least 4 points, not all in one plane')
+    mid = X.mean(0); unit = lambda v: v / max(np.linalg.norm(v), 1e-9)
+    def eye(c): d = np.exp(c[2]); return mid + d * np.array([np.cos(c[1]) * np.cos(c[0]), np.sin(c[1]), np.cos(c[1]) * np.sin(c[0])]), mid + [c[4] * -np.sin(c[0]), c[5], c[4] * np.cos(c[0])], np.exp(c[3])
+    def seen(c):
+        f, to, zoom = eye(c); w = unit(to - f); u = unit(np.cross(w, [0, 1, 0])); v = np.cross(u, w); q = X - f; z = np.maximum(q @ w, 1e-3); return np.stack([W / 2 + zoom * H / 2 * (q @ u) / z, H / 2 - zoom * H / 2 * (q @ v) / z], 1)
+    size_ = max(np.ptp(X, 0).max(), 1e-3); best = None
+    for turn_ in np.arange(0, 2 * np.pi, np.pi / 6):
+        for lift in (.1, .5):
+            for far in (2.5, 8):
+                c = np.array([turn_, lift, np.log(size_ * far), np.log(far * 1.2), 0, 0]); err = lambda c: np.append((seen(c) - Y).ravel(), [max(c[1] - 1.45, 0) * 1e3, max(c[2] - np.log(size_ * 30), 0) * 1e2]); e = err(c); damp = 1.
+                for _ in range(80):
+                    J = np.stack([(err(c + 1e-5 * k) - e) / 1e-5 for k in np.eye(6)], 1); A = J.T @ J; step = np.linalg.lstsq(A + damp * np.diag(np.diag(A) + 1e-6), -J.T @ e, rcond=None)[0]; n_ = c + np.clip(step, -.5, .5); en = err(n_)
+                    if en @ en < e @ e: c, e, damp = n_, en, damp * .4
+                    else: damp *= 4
+                    if damp > 1e9: break
+                if best is None or e @ e < best[0]: best = (e @ e, c)
+    f, to, zoom = eye(best[1]); num = lambda v: '[' + ', '.join(f'{x:.3g}' for x in v) + ']'; off = np.linalg.norm(seen(best[1]) - Y, axis=1)
+    print(f'camera({num(f)}, {num(to)}, {zoom:.3g})\npixels off at each point: ' + ', '.join(f'{v:.0f}' for v in off))
+    if off.max() > 15: print(f'The worst is {o.fit[int(off.argmax())]}: that point of the model is probably in the wrong place, so move the part, not the camera. A drawing need not have an exact camera')
+    sys.exit()
 if o.views or o.times:
     ims = []; tall = (round(700 * W / H), 700) if W <= H else (700, round(700 * H / W)); shots = [(o.picture, t_) for t_ in o.times] if o.times else [(v, '0') for v in [o.picture] + o.views]
     for v, t_ in shots: wait(run('--picture', v, '--time', t_, size=tall, out=raw), v); ims.append(Image.open(raw).convert('RGB'))
@@ -162,10 +177,17 @@ log = os.path.join(o.out, 'log.tsv'); mark = hashlib.md5(open(o.scene, 'rb').rea
 ours = Image.open(raw).convert('RGB').resize((W, H), Image.LANCZOS); small = (W // 10, H // 10)
 d = np.abs(np.asarray(ref.resize(small, Image.BOX), float) - np.asarray(ours.resize(small, Image.BOX), float)).mean(2) / 255 if ref else np.zeros(1)
 open(log, 'a').write(f'{n}\t{time.time():.0f}\t{took * 1000:.0f}\t{d.mean() * 100:.3f}\t{o.picture}\t{o.zoom or ("again" if closer and look else "")}\t{o.note}\n')
-A, B = (ref or ours).crop(area), ours.crop(area); two = bool(ref); s = min(900 / A.height, 800 / A.width); big = (round(A.width * s), round(A.height * s)); both = Image.new('RGB', (big[0] * (1 + two) + 10 * two, big[1] + 22), 'white')
-both.paste(A.resize(big, Image.LANCZOS), (0, 22)); right = (big[0] + 10) * two; both.paste(B.resize(big, Image.LANCZOS), (right, 22)); g = ImageDraw.Draw(both); two and g.text((4, 5), 'REFERENCE', 'black'); g.text((right + 4, 5), f'OURS, try {n}', 'black')
+if not o.zoom:  # leave out empty surroundings, so the subject fills the sheet
+    m = lines_of(ours)[..., 0] > .5
+    if ref: m |= lines_of(ref)[..., 0] > .5
+    ys, xs = np.nonzero(m)
+    if len(xs): e = max(W, H) // 30; c = (max(xs.min() - e, 0), max(ys.min() - e, 0), min(xs.max() + e, W), min(ys.max() + e, H)); area = c if (c[2] - c[0]) * (c[3] - c[1]) < .7 * W * H else area
+A, B = (ref or ours).crop(area), ours.crop(area); two = bool(ref); s = min(900 / A.height, (560 if two else 800) / A.width); big = (round(A.width * s), round(A.height * s)); both = Image.new('RGB', (big[0] * (1 + 2 * two) + 20 * two, big[1] + 22), 'white')
+both.paste(A.resize(big, Image.LANCZOS), (0, 22)); right = (big[0] + 10) * two; both.paste(B.resize(big, Image.LANCZOS), (right, 22)); g = ImageDraw.Draw(both)
+if two: page = np.full((big[1], big[0], 3), 255.) - lines_of(A.resize(big, Image.LANCZOS)) * [0, 210, 210] - lines_of(B.resize(big, Image.LANCZOS)) * [210, 130, 0]; both.paste(Image.fromarray(np.clip(page, 0, 255).astype('uint8')), (2 * right, 22)); g.text((2 * right + 4, 5), 'OUTLINES: red reference, blue ours', 'black')
+two and g.text((4, 5), 'REFERENCE', 'black'); g.text((right + 4, 5), f'OURS, try {n}', 'black')
 step = next(k for k in (5, 10, 20, 25, 50, 100, 200) if (area[2] - area[0]) / k <= 9 or k == 200)  # rulers, in reference pixels
-for left in {0, right}:
+for left in {0, right, 2 * right}:
     for v in range(-(-area[0] // step) * step, area[2], step): x = left + (v - area[0]) * s; g.line((x, 22, x, 30), 'white'); g.text((x + 2, 22), str(v), 'white', stroke_width=1, stroke_fill='black')
     for v in range(-(-area[1] // step) * step, area[3], step): y = 22 + (v - area[1]) * s; g.line((left, y, left + 8, y), 'white'); g.text((left + 2, y), str(v), 'white', stroke_width=1, stroke_fill='black')
 f = os.path.join(o.out, f'try-{n:04}{"-closer" if closer else ""}.png'); both.save(f); both.save(os.path.join(o.out, 'latest.png'))

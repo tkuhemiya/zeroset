@@ -224,15 +224,16 @@ bloom = (amount, from = 1) => pic =>
   let wide = store(blur(soft, [16, 0]), { shrink: 4 })
   let wider = store(blur(wide, [0, 16]), { shrink: 4 })
   xy => { ...pic(xy), color: pic(xy).color + (between(soft, 4)(xy) + between(wider, 4)(xy)) * (amount / 2) }
-# ink where depth or direction jumps. `inside` above 0 also draws it where the colour changes: 1 for strong changes only, 5 for faint ones
+# ink where depth or direction jumps. `width` is in thousandths of the picture's height, about 0.8 (fine) to 2 (bold). `inside` above 0 also draws it where the colour changes: 1 for strong changes only, 5 for faint ones
 outline = (width, ink, inside = 0) => pic =>
   let found = store(xy => let a = pic(xy)
     let edge = o => let b = pic(xy + o) let c = pic(xy - o)
       max(max(smooth(0.02, 0.06, abs(b.depth + c.depth - 2 * a.depth) / a.depth), smooth(0.5, 0.9, length(b.n - c.n) / 1.4) * smooth(60, 20, a.depth)), if inside > 0 then smooth(0.3, 0.6, length(b.color - c.color) * inside) else 0)
     { on: max(edge([1, 0]), edge([0, 1])) })
   # then softened and cut off again, which rounds the pixel steps away
-  let near = fold(25, 0, (m, i) => let o = [i - 5 * floor(i / 5) - 2, floor(i / 5) - 2] m + decay(-dot(o, o) / (2 * width * width)))
-  xy => let ink_here = smooth(0.12, 0.45, fold(25, 0, (m, i) => let o = [i - 5 * floor(i / 5) - 2, floor(i / 5) - 2] m + found(xy + o).on * decay(-dot(o, o) / (2 * width * width))) / near)
+  let w = clamp(width * height / 1000, 0.55, 1.6)
+  let near = fold(25, 0, (m, i) => let o = [i - 5 * floor(i / 5) - 2, floor(i / 5) - 2] m + decay(-dot(o, o) / (2 * w * w)))
+  xy => let ink_here = smooth(0.3, 0.65, fold(25, 0, (m, i) => let o = [i - 5 * floor(i / 5) - 2, floor(i / 5) - 2] m + found(xy + o).on * decay(-dot(o, o) / (2 * w * w))) / near)
     { ...pic(xy), color: mix(pic(xy).color, ink, ink_here) }
 # film-like curve, then the encoding screens expect
 film = (exposure = 1) => pic => xy => let x = pic(xy).color * exposure
