@@ -76,13 +76,15 @@ Each one answers a question about a formula that the formula can't answer cheapl
 |---|---|---|
 | Where does it reach zero? | `trace` | surfaces, shadows, mirrors, glass |
 | How does it change here? | `slope` | the way a surface faces, light, outlines |
-| How much is there along the way? | **`gather`**, next | fog, smoke, fire, glow, cloudy plastic |
+| How much is there along the way? | `gather` | fog, smoke, fire, cloud, glow |
 | What is it on average? | **`average`**, proposed | soft shadows, blur from movement or focus, rough mirrors, smooth edges |
 | What was it before? | `store`, and **the last frame**, proposed for video | glow and blur; later water, smoke and trails |
 
 `fold` repeats, and `known` promises a fact.
 
 A new one is built only if no combination of the others does the job, with a timing before and after.
+
+**`gather` earned its place.** A campfire at 960x540 takes about 65 ms, and 980 ms with a hand-written loop of 128 steps, which was also less exact. Still missing: a ray or another `gather` that starts inside stuff (shafts of light, exact shadows in smoke), light lost by colour, and remembering answers between edits.
 
 **`copies` is not needed.** Many of one thing is a function called many times, or one that calls itself. The compiler sees that the formulas differ only in their numbers and handles them in groups, so a world can hold thousands. `scenes/checks/many.zs` has 256 beads, each in its own colour, and a tree that calls itself.
 

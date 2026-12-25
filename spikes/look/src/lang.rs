@@ -1,5 +1,6 @@
 //! The language: numbers, vectors, records and functions. Running a scene program doesn't draw
 //! anything. It produces the arithmetic that will.
+use std::sync::Arc as Rc_;
 use crate::store::HashMap;
 use crate::graph::{Op::*, *};
 use std::{collections::BTreeMap, rc::Rc};
@@ -63,17 +64,23 @@ impl Pr {
 }
 /// A scene's own name for a shape, met while working out a world: its distance in terms of P, whether it is painted, and what it is inside.
 pub struct Named { pub name: String, pub up: Option<usize>, pub d: Id, pub painted: bool }
-pub struct Trace { pub name: String, pub shape: usize, pub from: [Id; 3], pub dir: [Id; 3], pub far: Id, pub soft: Id, pub t: Id }
+pub struct Trace { pub name: String, pub shape: usize, pub from: [Id; 3], pub dir: [Id; 3], pub far: Id, pub soft: Id, pub t: Id, pub stuff: Option<Rc_<crate::stuff::Stuff>> }
+impl Trace {
+    /// Everything that has to be known before this ray can be followed.
+    pub fn needs(&self) -> Vec<Id> { self.from.iter().chain(&self.dir).chain([&self.far, &self.soft]).copied().chain(self.stuff.iter().flat_map(|s| s.also.iter().copied())).collect() }
+    /// How many values come back, in a row from `t` on.
+    pub fn gives(&self) -> Id { if self.stuff.is_some() { 4 } else { 3 } }
+}
 /// A shape some ray looks for, written in terms of P.
 pub struct Shape { pub root: Id }
 pub struct Stored { pub shrink: usize, pub smooth: usize, pub base: usize, pub roots: Vec<Id>, pub keys: Vec<(String, usize)> }
 /// How many calls can be inside each other.
 const DEEP: usize = 2000;
-pub struct Lang { pub g: G, pub traces: Vec<Trace>, pub shapes: Vec<Shape>, pub pics: Vec<Stored>, pub size: (usize, usize), global: HashMap<String, Rc<E>>, memo: HashMap<String, V>, scene: Vec<String>, chans: usize, /** For each shape, what the scene calls the things in it. */ pub ask: bool, /** Names given with `let` in the scene, and what they stand for. */ pub values: Vec<(String, Vec<Id>)>, pub own_lets: Vec<String>, pub named: Vec<Vec<Named>>, known: HashMap<usize, String>, inside: Vec<usize>, noting: bool, lets: Vec<String>, deep: usize }
-const PRIMS: [&str; 16] = ["abs", "sqrt", "floor", "round", "min", "max", "sum", "count", "fold", "slope", "trace", "store", "known", "raw", "list", "print"];
+pub struct Lang { pub g: G, pub traces: Vec<Trace>, pub shapes: Vec<Shape>, pub pics: Vec<Stored>, pub size: (usize, usize), global: HashMap<String, Rc<E>>, memo: HashMap<String, V>, scene: Vec<String>, chans: usize, /** For each shape, what the scene calls the things in it. */ pub ask: bool, /** Names given with `let` in the scene, and what they stand for. */ pub values: Vec<(String, Vec<Id>)>, pub own_lets: Vec<String>, pub named: Vec<Vec<Named>>, known: HashMap<usize, String>, inside: Vec<usize>, noting: bool, lets: Vec<String>, deep: usize, /** How far from the middle things can be. */ pub world: f32 }
+const PRIMS: [&str; 17] = ["gather", "abs", "sqrt", "floor", "round", "min", "max", "sum", "count", "fold", "slope", "trace", "store", "known", "raw", "list", "print"];
 
 impl Lang {
-    pub fn new(size: (usize, usize), time: f32) -> Lang { let mut l = Lang { g: G::default(), traces: vec![], shapes: vec![], pics: vec![], size, global: HashMap::default(), memo: HashMap::default(), scene: vec![], chans: 0, ask: false, values: vec![], own_lets: vec![], named: vec![], known: HashMap::default(), inside: vec![], noting: false, lets: vec![], deep: 0 }; for (n, v) in [("width", size.0 as f32), ("height", size.1 as f32), ("time", time)] { let c = l.g.c(v); l.memo.insert(n.into(), V::N(c)); } let y = l.g.yes(true); l.memo.insert("true".into(), V::N(y)); let y = l.g.yes(false); l.memo.insert("false".into(), V::N(y)); for p in PRIMS { l.memo.insert(p.into(), V::B(p)); } l }
+    pub fn new(size: (usize, usize), time: f32) -> Lang { let mut l = Lang { g: G::default(), traces: vec![], shapes: vec![], pics: vec![], size, global: HashMap::default(), memo: HashMap::default(), scene: vec![], chans: 0, ask: false, values: vec![], own_lets: vec![], named: vec![], known: HashMap::default(), inside: vec![], noting: false, lets: vec![], deep: 0, world: 200.0 }; for (n, v) in [("width", size.0 as f32), ("height", size.1 as f32), ("time", time)] { let c = l.g.c(v); l.memo.insert(n.into(), V::N(c)); } let y = l.g.yes(true); l.memo.insert("true".into(), V::N(y)); let y = l.g.yes(false); l.memo.insert("false".into(), V::N(y)); for p in PRIMS { l.memo.insert(p.into(), V::B(p)); } l }
     pub fn load(&mut self, file: &str, src: &str) -> R<()> { let tag = |e: String| format!("{file}, {e}"); let mut p = Pr { t: lex(src).map_err(tag)?, i: 0 }; if file == "lib.zs" { for k in &mut p.t { k.line += 1_000_000 } }
         let mut wrong = vec![]; while p.i < p.t.len() { let from = p.i; if let Err(e) = self.define(&mut p, file != "lib.zs") { wrong.push(tag(e)); p.i = p.i.max(from + 1); while p.i < p.t.len() && !p.t[p.i].top { p.i += 1 } } }
         if wrong.is_empty() { Ok(()) } else { Err(wrong.join("\n")) } }
@@ -149,8 +156,16 @@ impl Lang {
                     "slope" => { need(2)?; let d = self.dist(&v[0], ln)?; let at = self.vec3(&v[1], ln)?; let s = self.g.slopes(d); Ok(Self::list(self.g.at(&s, at))) }
                     "trace" => { need(2)?; let d = self.dist(&v[0], ln)?; let shape = match self.shapes.iter().position(|s| s.root == d) { Some(k) => k, None => { self.shapes.push(Shape { root: d }); if self.ask { self.named.push(vec![]); self.noting = true; let r = self.dist(&v[0], ln); self.noting = false; r?; } self.shapes.len() - 1 } };
                         let V::R(m) = &v[1] else { return Err(format!("line {ln}: `trace` needs a ray")) }; let get = |k: &str| m.get(k).ok_or(format!("line {ln}: a ray needs `{k}`")); let (from, dir, far) = (self.vec3(get("from")?, ln)?, self.vec3(get("dir")?, ln)?, self.num(get("far")?, ln)?); let soft = match m.get("soft") { Some(s) => self.num(s, ln)?, None => self.g.c(0.0) };
-                        let j = self.traces.iter().position(|t| (t.shape, t.from, t.dir, t.far, t.soft) == (shape, from, dir, far, soft)).unwrap_or(self.traces.len()); let h: [Id; 3] = std::array::from_fn(|k| self.g.raw(Hit(j as u8, k as u8))); if j == self.traces.len() { let name = self.lets.last().cloned().unwrap_or_default(); self.traces.push(Trace { name, shape, from, dir, far, soft, t: h[0] }) }
+                        let j = self.traces.iter().position(|t| t.stuff.is_none() && (t.shape, t.from, t.dir, t.far, t.soft) == (shape, from, dir, far, soft)).unwrap_or(self.traces.len()); let h: [Id; 3] = std::array::from_fn(|k| self.g.raw(Hit(j as u8, k as u8))); if j == self.traces.len() { let name = self.lets.last().cloned().unwrap_or_default(); self.traces.push(Trace { name, shape, from, dir, far, soft, t: h[0], stuff: None }) }
                         let at = Self::list((0..3).map(|k| { let m = self.g.mul(dir[k], h[0]); self.g.add(from[k], m) }).collect()); Ok(V::R(Rc::new([("t", V::N(h[0])), ("hit", V::N(h[1])), ("near", V::N(h[2])), ("at", at)].into_iter().map(|(k, v)| (k.to_string(), v)).collect()))) }
+                    // how much there is along a ray. `stuff(p)` gives { thick, light }: the share of light lost per length, and light given per length
+                    "gather" => { need(2)?; let p = self.point(); let m = self.call(&v[0], vec![(None, p)], ln)?; let V::R(m) = m else { return Err(format!("line {ln}: `gather` needs a function from a point to {{ thick, light }}, got {}", kind(&m))) }; if let Some(k) = m.keys().find(|k| *k != "thick" && *k != "light") { return Err(format!("line {ln}: stuff gives {{ thick, light }}, not `{k}`")) }
+                        let zero = self.g.c(0.0); let thick = m.get("thick").map_or(Ok(zero), |v| self.num(v, ln)).map_err(|e| format!("{e}, for `thick`"))?; let light = match m.get("light") { None => [zero; 3], Some(V::N(i)) => [*i; 3], Some(v) => self.vec3(v, ln)? };
+                        let V::R(m) = &v[1] else { return Err(format!("line {ln}: `gather` needs a ray")) }; let get = |k: &str| m.get(k).ok_or(format!("line {ln}: a ray needs `{k}`")); let (from, dir, far) = (self.vec3(get("from")?, ln)?, self.vec3(get("dir")?, ln)?, self.num(get("far")?, ln)?);
+                        let made: Vec<bool> = self.traces.iter().map(|t| !self.moves(&t.needs())).collect(); let mut ends = from.to_vec(); ends.extend(dir); ends.push(far); if self.moves(&ends) { return Err(format!("line {ln}: `gather` can't be used inside `gather` yet: use a short `fold` to look towards a lamp")) }
+                        let stuff = crate::stuff::Stuff::new(&self.g, [thick, light[0], light[1], light[2]], self.world, |j| made[j as usize]).map_err(|e| format!("line {ln}: {e}"))?;
+                        let j = self.traces.iter().position(|t| t.stuff.as_ref().is_some_and(|s| s.name == stuff.name && s.also == stuff.also) && (t.from, t.dir, t.far) == (from, dir, far)).unwrap_or(self.traces.len()); let h: [Id; 4] = std::array::from_fn(|k| self.g.raw(Hit(j as u8, k as u8)));
+                        if j == self.traces.len() { let name = self.lets.last().cloned().unwrap_or_default(); self.traces.push(Trace { name, shape: 0, from, dir, far, soft: zero, t: h[0], stuff: Some(Rc_::new(stuff)) }) } Ok(V::R(Rc::new([("light", Self::list(h[..3].to_vec())), ("left", V::N(h[3]))].into_iter().map(|(k, v)| (k.to_string(), v)).collect()))) }
                     "store" => { let opt = |l: &Lang, k: &str| v.get(1).and_then(|o| if let V::R(m) = o { m.get(k).cloned() } else { None }).and_then(|x| if let V::N(i) = x { l.g.val(i) } else { None }).unwrap_or(1.0) as usize; let (shrink, smooth) = (opt(self, "shrink"), opt(self, "smooth"));
                         let xy = Self::list(vec![self.g.raw(Var(0)), self.g.raw(Var(1))]); let r = self.call(&v[0], vec![(None, xy)], ln)?; let mut f = vec![]; Self::flat(&r, "", &mut f); let roots: Vec<Id> = f.iter().map(|x| x.1).collect(); let keys = f.into_iter().enumerate().map(|(i, x)| (x.0, i)).collect();
                         let base = self.chans; self.chans += roots.len(); self.pics.push(Stored { shrink, smooth, base, roots, keys }); Ok(V::Pic(self.pics.len() - 1)) }
@@ -158,6 +173,8 @@ impl Lang {
             v => Err(format!("line {ln}: expected a function, got {}", kind(v))),
         }
     }
+    /// Does any of these depend on the point a shape or stuff is asked about?
+    fn moves(&self, ids: &[Id]) -> bool { self.g.order(ids, false).iter().any(|&i| matches!(self.g.ops[i as usize], Var(k) if k >= P)) }
     fn names(&self) -> R<()> { let mut lost = vec![]; for n in &self.scene { self.unknown(&self.global[n], &mut vec![], &mut lost) } if lost.is_empty() { Ok(()) } else { Err(lost.join("\n")) } }
     /// Work out one expression that may use every name of the scene.
     pub fn answer(&mut self, src: &str) -> R<V> { self.names()?; let tag = |e: String| if e.starts_with("line 1000") { e } else { format!("in `{src}`: {}", e.split_once(": ").map_or(&*e, |x| x.1)) }; let mut p = Pr { t: lex(&format!(" {}", src.replace('\n', " "))).map_err(tag)?, i: 0 }; let e = p.expr().map_err(tag)?; if p.i < p.t.len() { return Err(format!("in `{src}`: there is something left over after the first value")) }

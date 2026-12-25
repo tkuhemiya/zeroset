@@ -43,6 +43,10 @@ hash3 = i =>
 noise2 = known(p =>
   let i = floor(p) let f = p - i let u = f * f * (3 - 2 * f)
   mix(mix(hash2(i), hash2(i + [1, 0]), u.x), mix(hash2(i + [0, 1]), hash2(i + [1, 1]), u.x), u.y), { low: 0, high: 1, steep: 2.2 })
+noise3 = known(p =>
+  let i = floor(p) let f = p - i let u = f * f * (3 - 2 * f)
+  let flat = z => mix(mix(hash3(i + [0, 0, z]), hash3(i + [1, 0, z]), u.x), mix(hash3(i + [0, 1, z]), hash3(i + [1, 1, z]), u.x), u.y)
+  mix(flat(0), flat(1), u.z), { low: 0, high: 1, steep: 3.3 })
 layers = (n, f) => p => fold(n, 0, (sum, i) => sum + f(p * fold(i, 1, (a, k) => a * 2.03) + i * 17) * fold(i, 0.5, (a, k) => a / 2))
 
 # ---- space: a point to a point
@@ -141,6 +145,10 @@ see = (world, far, shade, sky) => ray =>
   let n = normalize(slope(world, h.at))
   let m = world(h.at).look({ p: h.at, n, dir: ray.dir })
   if h.hit then { ...shade({ p: h.at, n: m.n, face: n, t: h.t, dir: ray.dir, m }), sky: 0 } else { color: sky(ray.dir), depth: far, n: [0, 0, 0], sky: 1 }
+# fill the air with stuff that has no surface, such as smoke, fire, haze or cloud. `stuff(p)` gives { thick, light }: the
+# share of light lost per length there, and the light given per length. It is looked for up to `far` from the eye
+filled = (stuff, far) => shot => ray => let s = shot(ray) let g = gather(stuff, { from: ray.from, dir: ray.dir, far: min(s.depth, far) })
+  { ...s, color: s.color * g.left + g.light }
 # light in the air inside a cone that opens downwards from `tip`. `wide` is its radius one unit below the tip.
 # `thick` says how much light a point in it sends back: a number, or a list for colour. Added up at 24 points along the ray
 shaft = (tip, wide, bottom, thick) => (ray, depth) =>

@@ -33,6 +33,7 @@ fn values(g: &G, traces: &[Trace], worlds: &[Dist], xy: [f32; 2], read: &dyn Fn(
     for i in 0..g.ops.len() { let a = |k: Id| v[k as usize]; let x = |k: Id| f(v[k as usize]);
         let r = match g.ops[i] { Var(k @ 0..=1) => xy[k as usize].to_bits(), Var(_) => f32::NAN.to_bits(), Read(c, i) => if x(i).is_finite() { read(c, x(i).max(0.0) as usize).to_bits() } else { f32::NAN.to_bits() }, C(c) => c, Known(_, p) => a(p),
             Hit(_, k) if k > 0 => continue,
+            Hit(j, _) if traces[j as usize].stuff.is_some() => { let t = &traces[j as usize]; let q = t.stuff.as_ref().unwrap(); let also: Vec<f32> = q.also.iter().map(|&i| x(i)).collect(); let r = q.plain(t.from.map(x), t.dir.map(x), x(t.far), &also); for k in 0..4 { v[i + k] = r[k].to_bits() } continue }
             Hit(j, _) => { let t = &traces[j as usize]; let r = Line { from: t.from.map(x), dir: t.dir.map(x), far: x(t.far), soft: x(t.soft) }; let h = follow(&worlds[t.shape], &[r])[0]; let i = t.t as usize; v[i + 1] = b(h.1); v[i + 2] = h.2.min(1.0).to_bits(); v[i] = h.0.to_bits(); continue }
             Add(p, q) => (x(p) + x(q)).to_bits(), Sub(p, q) => (x(p) - x(q)).to_bits(), Mul(p, q) => (x(p) * x(q)).to_bits(), Div(p, q) => (x(p) / x(q)).to_bits(), Min(p, q) => x(p).min(x(q)).to_bits(), Max(p, q) => x(p).max(x(q)).to_bits(),
             Lt(p, q) => b(x(p) < x(q)), And(p, q) => a(p) & a(q), Or(p, q) => a(p) | a(q), Not(p) => !a(p), Abs(p) => x(p).abs().to_bits(), Sqrt(p) => x(p).max(0.0).sqrt().to_bits(), Round(p) => x(p).round_ties_even().to_bits(), Floor(p) => x(p).floor().to_bits(), Sel(c, p, q) => if a(c) != 0 { a(p) } else { a(q) } };
@@ -42,7 +43,7 @@ fn values(g: &G, traces: &[Trace], worlds: &[Dist], xy: [f32; 2], read: &dyn Fn(
 /// The values that really had a say in the result, given which way each choice went.
 fn live(g: &G, traces: &[Trace], roots: &[Id], v: &[u32]) -> Vec<bool> {
     let mut on = vec![false; g.ops.len()]; let mut st = roots.to_vec();
-    while let Some(i) = st.pop() { if on[i as usize] { continue } on[i as usize] = true; match g.ops[i as usize] { Sel(c, a, b) => { st.push(c); st.push(if v[c as usize] != 0 { a } else { b }) } Hit(j, _) => { let t = &traces[j as usize]; st.push(t.t); st.extend(t.from.iter().chain(&t.dir).chain([&t.far, &t.soft])) }
+    while let Some(i) = st.pop() { if on[i as usize] { continue } on[i as usize] = true; match g.ops[i as usize] { Sel(c, a, b) => { st.push(c); st.push(if v[c as usize] != 0 { a } else { b }) } Hit(j, _) => { let t = &traces[j as usize]; st.push(t.t); st.extend(t.needs()) }
         // nothing times something: the something had no say
         Mul(a, _) if f32::from_bits(v[a as usize]) == 0.0 => st.push(a), Mul(_, b) if f32::from_bits(v[b as usize]) == 0.0 => st.push(b), o => st.extend(o.args().into_iter().flatten()) } }
     on
@@ -74,7 +75,7 @@ fn list(v: &[f32]) -> String { format!("[{}]", v.iter().map(|x| text(*x)).collec
 /// The value of an expression, as text. Rays are followed, but nothing is drawn. `None` if it needs a finished picture and there is no `read` for one.
 pub fn print(l: &Lang, v: &V, read: Option<&dyn Fn(u16, usize) -> f32>) -> Option<String> {
     let ids = Lang::numbers(v); let need = |l: &Lang, ids: &[Id]| l.g.order(ids, true); let mut all = need(l, &ids);
-    for t in &l.traces { if all.iter().any(|&i| (t.t..t.t + 3).contains(&i)) { let more: Vec<Id> = t.from.iter().chain(&t.dir).chain([&t.far, &t.soft]).copied().collect(); all.extend(need(l, &more)) } }
+    for t in &l.traces { if all.iter().any(|&i| (t.t..t.t + t.gives()).contains(&i)) { all.extend(need(l, &t.needs())) } }
     if all.iter().any(|&i| matches!(l.g.ops[i as usize], Read(..))) && read.is_none() { return None }
     let worlds: Vec<Dist> = l.shapes.iter().map(|s| { let mut d = Dist::new(&l.g, &[s.root]); d.step = 0.9 / d.steepest().clamp(1.0, 6.0); d }).collect(); let x = values(&l.g, &l.traces, &worlds, [f32::NAN; 2], read.unwrap_or(&|_, _| f32::NAN)); Some(l.write(v, &x, 0))
 }
@@ -120,7 +121,7 @@ pub fn report(l: &mut Lang, size: (usize, usize), points: &[[f32; 2]], things: b
     let (w, h) = (size.0 as f32, size.1 as f32); let g = &l.g;
     let hits: Vec<bool> = { let mut v = vec![false; g.ops.len()]; for i in 0..v.len() { v[i] = matches!(g.ops[i], Hit(..)) || g.ops[i].args().into_iter().flatten().any(|a| v[a as usize]) } v };
     // the ray from the eye: one that waits for no other ray. With several, the one whose world has most names
-    let eye = (0..l.traces.len()).filter(|&j| { let t = &l.traces[j]; !t.from.iter().chain(&t.dir).any(|&i| hits[i as usize]) }).max_by_key(|&j| (l.named[l.traces[j].shape].len(), usize::MAX - j)).ok_or("this picture follows no ray, so there is nothing in 3D to ask about")?;
+    let eye = (0..l.traces.len()).filter(|&j| { let t = &l.traces[j]; t.stuff.is_none() && !t.from.iter().chain(&t.dir).any(|&i| hits[i as usize]) }).max_by_key(|&j| (l.named[l.traces[j].shape].len(), usize::MAX - j)).ok_or("this picture follows no ray, so there is nothing in 3D to ask about")?;
     let world = l.traces[eye].shape; let worlds: Vec<Dist> = l.shapes.iter().map(|s| { let mut d = Dist::new(g, &[s.root]); d.step = 0.9 / d.steepest().clamp(1.0, 6.0); d }).collect();
     // ---- the named things
     let plain = |i: Id| { let o = g.order(&[i], false); (o.iter().any(|&i| matches!(g.ops[i as usize], Var(k) if k >= P)) && !o.iter().any(|&i| matches!(g.ops[i as usize], Hit(..) | Read(..) | Var(0..=1)))).then_some(o.len()) };
@@ -174,7 +175,7 @@ pub fn report(l: &mut Lang, size: (usize, usize), points: &[[f32; 2]], things: b
     for (n, xy) in points.iter().enumerate() { let v = values(g, &l.traces, &worlds, [xy[0] + 0.5, xy[1] + 0.5], &|_, _| f32::NAN); let on = live(g, &l.traces, &roots, &v); let x = |i: Id| f32::from_bits(v[i as usize]); let hit = |t: &Trace| v[t.t as usize + 1] != 0; let at = |t: &Trace| -> P3 { std::array::from_fn(|k| x(t.from[k]) + x(t.dir[k]) * x(t.t)) };
         let path = |k: Option<usize>| -> String { let mut s = vec![]; let mut u = k; while let Some(x) = u { s.push(all[x].name.clone()); u = all[x].up } s.reverse(); s.join(" > ") };
         write!(out, "{}{{\"xy\":{},\"hit\":{},\"t\":{},\"at\":{},\"facing\":{},\"thing\":\"{}\",\"rays\":[", if n > 0 { "," } else { "" }, list(xy), hit(tr), text(x(tr.t)), list(&at(tr)), list(&{ let (p, e) = (at(tr), 0.002); let q: Vec<P3> = (0..6).map(|i| { let mut q = p; q[i / 2] += if i % 2 == 0 { e } else { -e }; q }).collect(); let v = worlds[world].one(&q); let n = [v[0] - v[1], v[2] - v[3], v[4] - v[5]]; let s = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-9); n.map(|x| x / s) }), if hit(tr) { path(who(&[at(tr)], &[x(tr.t)])[0]) } else { String::new() }).unwrap();
-        let mut first = true; for (j, t) in l.traces.iter().enumerate() { if j == eye || !(0..3).any(|k| on[t.t as usize + k]) { continue } let what = if hit(t) && t.shape == world { path(who(&[at(t)], &[x(t.t)])[0]) } else { String::new() }; write!(out, "{}{{\"name\":\"{}\",\"hit\":{},\"t\":{},\"far\":{},\"near\":{},\"thing\":\"{what}\"}}", if first { "" } else { "," }, t.name, hit(t), text(x(t.t)), text(x(t.far)), text(x(t.t + 2))).unwrap(); first = false }
+        let mut first = true; for (j, t) in l.traces.iter().enumerate() { if j == eye || t.stuff.is_some() || !(0..3).any(|k| on[t.t as usize + k]) { continue } let what = if hit(t) && t.shape == world { path(who(&[at(t)], &[x(t.t)])[0]) } else { String::new() }; write!(out, "{}{{\"name\":\"{}\",\"hit\":{},\"t\":{},\"far\":{},\"near\":{},\"thing\":\"{what}\"}}", if first { "" } else { "," }, t.name, hit(t), text(x(t.t)), text(x(t.far)), text(x(t.t + 2))).unwrap(); first = false }
         out.push_str("],\"values\":["); let mut first = true; let mut done: Vec<&str> = vec![];
         for (name, _) in &l.values { if done.contains(&name.as_str()) { continue } done.push(name); let same: Vec<&Vec<Id>> = l.values.iter().filter(|y| y.0 == *name).map(|y| &y.1).filter(|ids| ids.iter().any(|&i| hits[i as usize] && on[i as usize])).collect(); if same.is_empty() || same.len() > 2 { continue }
             for ids in same { let q: Vec<f32> = ids.iter().map(|&i| x(i)).collect(); if q.iter().any(|v| !v.is_finite()) { continue } write!(out, "{}[\"{name}\",{}]", if first { "" } else { "," }, list(&q)).unwrap(); first = false } }

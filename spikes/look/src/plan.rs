@@ -20,7 +20,7 @@ pub struct Cell { pub keys: Code, pub nkeys: usize, pub code: Code, pub rest: Co
 /// `base`: where the shared program leaves this part's value. `gate`: a cheap value and the test for when it will do.
 /// `guide`: proven never to reach zero, so it only limits steps.
 pub struct Term { pub walled: Option<Code>, pub region: Option<usize>, pub wide: Option<Code>, pub base: Option<usize>, pub bend: Option<usize>, pub core: Option<usize>, pub group: Option<usize>, pub gate: Option<Code>, pub guide: bool, pub lo: [f32; 3], pub hi: [f32; 3], pub code: Code, pub inv: f32, pub steep: f32, pub axes: [f32; 3], pub proven: bool }
-pub struct Ray { pub j: usize, pub level: usize, pub shape: usize, pub args: [usize; 8], pub hits: usize, pub active: Vec<(usize, bool)>, unions: Vec<u128>, pub outs: Vec<(Id, usize)>, surf: Vec<OnceLock<Code>>, pub has_soft: bool }
+pub struct Ray { pub j: usize, pub level: usize, pub shape: usize, pub args: [usize; 8], pub hits: usize, pub active: Vec<(usize, bool)>, unions: Vec<u128>, pub outs: Vec<(Id, usize)>, surf: Vec<OnceLock<Code>>, pub has_soft: bool, pub stuff: Option<Arc<crate::stuff::Stuff>>, pub also: Vec<usize> }
 pub struct Plan { pub g: Arc<G>, pub used: Vec<Id>, depth: Vec<usize>, lits: Vec<Option<Vec<(Id, bool)>>>, pub slot: HashMap<Id, usize>, pub slots: usize, front: HashMap<Id, usize>, pub rays: Vec<Ray>, outs: Vec<Vec<Id>>, pub masks: Vec<Vec<(Id, usize)>>, variants: Vec<Mutex<HashMap<u64, Arc<Code>>>>, pub roots: Vec<usize>, pub stages: usize, pub compile_ns: AtomicU64, pub programs: AtomicUsize }
 
 /// Which parts of the union each formula is made of, one bit for each, or 0 if it's anything else than a union.
@@ -31,11 +31,11 @@ impl Plan {
     /// Where each ray lands, which part of the union is it on?
     pub fn lands(l: &mut Lang) -> Vec<(HashMap<Id, usize>, usize)> {
         let mut terms: Vec<HashMap<Id, usize>> = vec![]; let mut counts = vec![];
-        for j in 0..l.traces.len() { let (shape, from, dir, t) = { let t = &l.traces[j]; (t.shape, t.from, t.dir, t.t) }; let at: [Id; 3] = std::array::from_fn(|k| { let m = l.g.mul(dir[k], t); l.g.add(from[k], m) }); let parts = l.g.groups(l.shapes[shape].root, crate::snap::PARTS); let (flat, of): (Vec<Id>, Vec<usize>) = parts.iter().enumerate().flat_map(|(k, p)| p.1.iter().flat_map(move |p| [(p.0, k), (p.1, k)])).unzip(); let ids = l.g.at(&flat, at); let mut m = HashMap::default(); for (i, k) in ids.into_iter().zip(of) { m.entry(i).or_insert(k); } counts.push(parts.len()); terms.push(m) } terms.into_iter().zip(counts).collect()
+        for j in 0..l.traces.len() { let (shape, from, dir, t) = { let t = &l.traces[j]; if t.stuff.is_some() { counts.push(0); terms.push(HashMap::default()); continue } (t.shape, t.from, t.dir, t.t) }; let at: [Id; 3] = std::array::from_fn(|k| { let m = l.g.mul(dir[k], t); l.g.add(from[k], m) }); let parts = l.g.groups(l.shapes[shape].root, crate::snap::PARTS); let (flat, of): (Vec<Id>, Vec<usize>) = parts.iter().enumerate().flat_map(|(k, p)| p.1.iter().flat_map(move |p| [(p.0, k), (p.1, k)])).unzip(); let ids = l.g.at(&flat, at); let mut m = HashMap::default(); for (i, k) in ids.into_iter().zip(of) { m.entry(i).or_insert(k); } counts.push(parts.len()); terms.push(m) } terms.into_iter().zip(counts).collect()
     }
     pub fn new(traces: &[Trace], g: &Arc<G>, lands: &[(HashMap<Id, usize>, usize)], roots: &[Id]) -> Plan {
         let g = g.clone(); let n = g.ops.len();
-        let mut depth = vec![0usize; n]; let level = |depth: &Vec<usize>, j: usize| { let t = &traces[j]; t.from.iter().chain(&t.dir).chain([&t.far, &t.soft]).map(|&i| depth[i as usize]).max().unwrap() };
+        let mut depth = vec![0usize; n]; let level = |depth: &Vec<usize>, j: usize| traces[j].needs().iter().map(|&i| depth[i as usize]).max().unwrap();
         for i in 0..n { depth[i] = match g.ops[i] { Hit(j, _) => level(&depth, j as usize) + 1, o => o.args().into_iter().flatten().map(|a| depth[a as usize]).max().unwrap_or(0) } }
         // choices settled by knowing the part that was hit
         let made: Vec<Vec<u128>> = lands.iter().map(|l| unions(&g, &l.0)).collect();
@@ -45,7 +45,7 @@ impl Plan {
         // under which conditions is each value needed at all?
         let mut lits: Vec<Option<Vec<(Id, bool)>>> = vec![None; n]; for &r in roots { lits[r as usize] = Some(vec![]) }
         fn meet(l: &mut Option<Vec<(Id, bool)>>, s: &[(Id, bool)]) { match l { None => *l = Some(s.to_vec()), Some(v) => v.retain(|x| s.contains(x)) } }
-        for i in (0..n).rev() { if let Hit(j, k) = g.ops[i] { if k > 0 { continue } let mut all = None; for k in 0..3 { if let Some(s) = lits[i + k].clone() { meet(&mut all, &s) } } if let Some(s) = all { lits[i] = Some(s.clone()); let t = &traces[j as usize]; for &a in t.from.iter().chain(&t.dir).chain([&t.far, &t.soft]) { meet(&mut lits[a as usize], &s) } } continue }
+        for i in (0..n).rev() { if let Hit(j, k) = g.ops[i] { if k > 0 { continue } let mut all = None; for k in 0..traces[j as usize].gives() as usize { if let Some(s) = lits[i + k].clone() { meet(&mut all, &s) } } if let Some(s) = all { lits[i] = Some(s.clone()); let t = &traces[j as usize]; for a in t.needs() { meet(&mut lits[a as usize], &s) } } continue }
             let Some(s) = lits[i].clone() else { continue };
             if let Sel(c, a, b) = g.ops[i] { meet(&mut lits[c as usize], &s); for (x, y) in [(a, true), (b, false)] { let mut q = s.clone(); if settles(c).is_none() { literal(&g, c, y, &mut q) } meet(&mut lits[x as usize], &q) } } else { for a in g.ops[i].args().into_iter().flatten() { meet(&mut lits[a as usize], &s) } } }
         let mut p = Plan { used: (0..n as Id).filter(|&i| lits[i as usize].is_some()).collect(), depth, lits, slot: HashMap::default(), slots: 2, front, rays: vec![], outs: vec![], masks: vec![], variants: vec![], roots: vec![], stages: 0, compile_ns: 0.into(), programs: 0.into(), g };
@@ -53,16 +53,16 @@ impl Plan {
         let mut seen = HashSet::default(); let mut todo: Vec<Id> = roots.to_vec(); let mut used: Vec<usize> = vec![]; let mut surf: Vec<Vec<(Id, usize)>> = vec![vec![]; traces.len()];
         p.outs = vec![vec![]; 1 + p.depth.iter().max().unwrap()];
         while let Some(i) = todo.pop() { if p.slot.contains_key(&i) { continue }
-            if let Hit(j, _) = p.g.ops[i as usize] { let j = j as usize; let t = &traces[j]; for k in 0..3 { p.slot.insert(t.t + k, p.slots); p.slots += 1 } used.push(j); todo.extend(t.from.iter().chain(&t.dir).chain([&t.far, &t.soft]));
+            if let Hit(j, _) = p.g.ops[i as usize] { let j = j as usize; let t = &traces[j]; for k in 0..t.gives() { p.slot.insert(t.t + k, p.slots); p.slots += 1 } used.push(j); todo.extend(t.needs());
                 for (c, _) in p.lits[t.t as usize].clone().unwrap() { if p.depth[c as usize] <= level(&p.depth, j) { todo.push(c) } } continue }
             p.slot.insert(i, p.slots); let mode = p.front.get(&i).copied(); if let Some(j) = mode { surf[j].push((i, p.slots)) } else { p.outs[p.depth[i as usize]].push(i) } p.slots += 1;
             let s = p.depth[i as usize]; let mut st = vec![i]; while let Some(x) = st.pop() { if !seen.insert((mode, x)) { continue } for a in p.g.ops[x as usize].args().into_iter().flatten() { match p.g.ops[a as usize] { C(_) | Var(_) => {} Hit(..) => todo.push(a), _ if p.depth[a as usize] < s || p.front.get(&a).map_or(false, |f| Some(*f) != mode) => todo.push(a), _ => st.push(a) } } } }
         used.sort(); used.dedup(); p.stages = 1 + used.iter().map(|&j| level(&p.depth, j) + 1).max().unwrap_or(0);
         for j in used { let t = &traces[j]; let lv = level(&p.depth, j); let sl = |i: Id| p.slot[&i];
             let active = p.lits[t.t as usize].as_ref().unwrap().iter().filter(|(c, _)| p.depth[*c as usize] <= lv).map(|&(c, y)| (sl(c), y)).collect();
-            let nt = lands[j].1; p.rays.push(Ray { j, level: lv, shape: t.shape, args: [sl(t.from[0]), sl(t.from[1]), sl(t.from[2]), sl(t.dir[0]), sl(t.dir[1]), sl(t.dir[2]), sl(t.far), sl(t.soft)], hits: sl(t.t), active, unions: made[j].clone(), outs: surf[j].clone(), surf: (0..nt).map(|_| OnceLock::new()).collect(), has_soft: p.g.val(t.soft) != Some(0.0) }) }
+            let nt = lands[j].1; p.rays.push(Ray { j, level: lv, shape: t.shape, args: [sl(t.from[0]), sl(t.from[1]), sl(t.from[2]), sl(t.dir[0]), sl(t.dir[1]), sl(t.dir[2]), sl(t.far), sl(t.soft)], hits: sl(t.t), active, unions: made[j].clone(), outs: surf[j].clone(), surf: (0..nt).map(|_| OnceLock::new()).collect(), has_soft: p.g.val(t.soft) != Some(0.0), also: t.stuff.iter().flat_map(|s| s.also.iter().map(|&i| sl(i))).collect(), stuff: t.stuff.clone() }) }
         // yes/no values worth specialising on: which rays hit, and what decides whether a ray is needed
-        let mut m: Vec<Id> = p.rays.iter().map(|r| traces[r.j].t + 1).collect(); for r in &p.rays { for (c, _) in p.lits[traces[r.j].t as usize].clone().unwrap() { if p.slot.contains_key(&c) && !m.contains(&c) { m.push(c) } } }
+        let mut m: Vec<Id> = p.rays.iter().filter(|r| r.stuff.is_none()).map(|r| traces[r.j].t + 1).collect(); for r in &p.rays { for (c, _) in p.lits[traces[r.j].t as usize].clone().unwrap() { if p.slot.contains_key(&c) && !m.contains(&c) { m.push(c) } } }
         for s in 0..p.stages { p.masks.push(m.iter().filter(|&&c| p.depth[c as usize] < s || (p.depth[c as usize] == s && matches!(p.g.ops[c as usize], Hit(..)))).map(|&c| (c, p.slot[&c])).take(20).collect()); p.variants.push(Mutex::new(HashMap::default())) }
         p.roots = roots.iter().map(|r| p.slot[r]).collect(); p
     }
@@ -74,7 +74,7 @@ impl Plan {
     pub fn name(&self, threads: usize) -> u128 {
         let v: Vec<OnceLock<u128>> = (0..self.stages).map(|_| OnceLock::new()).collect(); crate::each_tile(threads.min(self.stages), self.stages, |next| while let Some(s) = next() { let _ = v[s].set(self.program_name(&self.outs[s], s, None)); });
         let mut h = Hash::new(8); for x in &v { let x = x.get().unwrap(); h.add(*x as u64); h.add((x >> 64) as u64) } for v in [self.slots, self.stages, self.rays.len()].into_iter().chain(self.roots.iter().copied()) { h.add(v as u64) }
-        for r in &self.rays { for v in [r.level, r.shape, r.hits, r.has_soft as usize].into_iter().chain(r.args).chain(r.active.iter().map(|a| a.0 * 2 + a.1 as usize)).chain(r.outs.iter().map(|o| o.1)) { h.add(v as u64) } } h.get()
+        for r in &self.rays { for v in [r.level, r.shape, r.hits, r.has_soft as usize].into_iter().chain(r.args).chain(r.active.iter().map(|a| a.0 * 2 + a.1 as usize)).chain(r.outs.iter().map(|o| o.1)).chain(r.also.iter().copied()) { h.add(v as u64) } if let Some(s) = &r.stuff { h.add(s.name as u64); h.add((s.name >> 64) as u64) } } h.get()
     }
     /// A name for what is worked out where ray `r` lands on part `k`.
     pub fn surface_name(&self, r: &Ray, k: usize) -> u128 { if r.outs.is_empty() { return 1 } self.program_name(&r.outs.iter().map(|o| o.0).collect::<Vec<_>>(), r.level + 1, Some((r, k))) }

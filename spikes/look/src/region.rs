@@ -41,6 +41,8 @@ pub fn over(g: &G, roots: &[Id], dom: f32, walls: &[Id]) -> (G, Vec<[Id; 5]>) {
         let q = g.ops[i as usize]; let mut jump = b.no; for a in q.args().into_iter().flatten() { let j = x(a).jump; jump = b.or(jump, j) }
         let mk = |v: (Id, Id), d: (Id, Id), jump: Id| R { lo: v.0, hi: v.1, dl: d.0, dh: d.1, jump }; let flat = (b.zero, b.zero);
         m[i as usize] = match q {
+            // a value from outside, the same all along each ray
+            Var(k) if k >= P + 3 => { let k = 12 + (k - P - 3) * 2; let (l, h) = (b.o.raw(Var(k)), b.o.raw(Var(k + 1))); mk((l, h), flat, no) }
             Var(k) => { let k = (k - P) * 2; let mut r = |n: u16| b.o.raw(Var(n)); mk((r(k), r(k + 1)), (r(6 + k), r(7 + k)), no) }
             C(c) => { let c = b.o.raw(C(c)); mk((c, c), flat, no) }
             Add(p, q) => { let (p, q) = (x(p), x(q)); mk(b.add(val(p), val(q)), b.add(rate(p), rate(q)), jump) }
@@ -73,7 +75,7 @@ pub fn over(g: &G, roots: &[Id], dom: f32, walls: &[Id]) -> (G, Vec<[Id; 5]>) {
         // min or max then quietly drops that. Worked out here, once: only what could get there is held back.
         let (a, d) = { let y = |a: Id| big[a as usize]; 
             let least = |a: Id| { let (l, h) = v[a as usize]; if l <= 0.0 && h >= 0.0 { 1e-20 } else { l.abs().min(h.abs()) as f64 } };
-            match q { Var(_) => (dom as f64 * 2.0, 1.1), C(c) => (f32::from_bits(c).abs() as f64, 0.0), Add(p, q) | Sub(p, q) => (y(p).0 + y(q).0, y(p).1 + y(q).1), Mul(p, q) => (y(p).0 * y(q).0, y(p).0 * y(q).1 + y(q).0 * y(p).1),
+            match q { Var(k) if k >= P + 3 => (1e6, 0.0), Var(_) => (dom as f64 * 2.0, 1.1), C(c) => (f32::from_bits(c).abs() as f64, 0.0), Add(p, q) | Sub(p, q) => (y(p).0 + y(q).0, y(p).1 + y(q).1), Mul(p, q) => (y(p).0 * y(q).0, y(p).0 * y(q).1 + y(q).0 * y(p).1),
                 Div(p, q) => { let k = 1.0 / least(q); (y(p).0 * k, (y(p).1 + y(p).0 * k * y(q).1) * k) } Sqrt(p) => (y(p).0.sqrt(), { let (mut st, mut u) = (vec![p], Some(0.0)); while let Some(i) = st.pop() { match g.ops[i as usize] { Add(p, q) => { st.push(p); st.push(q) } Mul(p, q) if p == q => u = u.map(|u| u + y(p).1 * y(p).1), _ => u = None } } u.map_or(y(p).1 * 5e8, f64::sqrt) }),
                 Min(p, q) | Max(p, q) => (y(p).0.max(y(q).0), y(p).1.max(y(q).1)), Abs(p) => y(p), Floor(p) | Round(p) => (y(p).0 + 1.0, 0.0), Sel(_, p, q) => (y(p).0.max(y(q).0), y(p).1.max(y(q).1)), Known(_, p) => y(p), _ => (0.0, 0.0) } };
         let (a, d) = (if a.is_nan() { f64::INFINITY } else { a }, if d.is_nan() { f64::INFINITY } else { d }); let most = 1e18; let r = m[i as usize];

@@ -20,7 +20,7 @@ impl Note {
 /// Where the rays of group `q` went, one note per kind of ray.
 pub fn note(p: &Plan, w: &Worker, q: usize, out: &mut Vec<Note>) {
     out.clear(); let at = |s: usize| -> &[f32] { &w.st[(q * p.slots + s) * 8..][..8] };
-    for (ri, r) in p.rays.iter().enumerate() { let mut n = NONE; for i in 0..8 { if !r.active.iter().all(|&(c, y)| (at(c)[i].to_bits() != 0) == y) { continue } let end = at(r.hits)[i].min(at(r.args[6])[i]); if !(end >= 0.0) { continue } let wide = 0.002 + end * (0.001 + at(r.args[7])[i]);
+    for (ri, r) in p.rays.iter().enumerate() { if r.stuff.is_some() { out.push(NONE); continue } let mut n = NONE; for i in 0..8 { if !r.active.iter().all(|&(c, y)| (at(c)[i].to_bits() != 0) == y) { continue } let end = at(r.hits)[i].min(at(r.args[6])[i]); if !(end >= 0.0) { continue } let wide = 0.002 + end * (0.001 + at(r.args[7])[i]);
             for k in 0..3 { let a = at(r.args[k])[i]; let b = a + at(r.args[k + 3])[i] * end; n.a[k] = n.a[k].min(a - 0.002); n.a[k + 3] = n.a[k + 3].max(a + 0.002); n.b[k] = n.b[k].min(b - wide); n.b[k + 3] = n.b[k + 3].max(b + wide) } if at(r.hits + 1)[i].to_bits() != 0 { n.parts |= 1 << w.ids[ri][q][i] } } out.push(n) }
 }
 /// A part as it was: its formula's name and its box.

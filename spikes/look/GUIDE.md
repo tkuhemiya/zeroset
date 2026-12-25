@@ -18,7 +18,7 @@ fold(points, 0, (so_far, p) => so_far + p.x)   the same, over the items of a lis
 ```
 
 - Built in: `+ - * / ^` (whole powers), `< > <= >=`, `and or not`, `abs sqrt floor round min max sum`, and `width height time`.
-- In the library: `dot length normalize clamp mix fract smooth(from, to, x) sin cos turn(angle, [x, y]) angle_of([x, y]) hash2([x, y]) noise2([x, y]) layers(count, noise2)([x, y])`. `decay(x)` is e to the x, for x at or below 0.
+- In the library: `dot length normalize clamp mix fract smooth(from, to, x) sin cos turn(angle, [x, y]) angle_of([x, y]) hash2([x, y]) noise2([x, y]) noise3([x, y, z]) layers(count, noise2)([x, y])`. `decay(x)` is e to the x, for x at or below 0.
 - Comments start with `#`. Definitions can be in any order.
 
 ## Traps
@@ -99,11 +99,9 @@ lit = at =>
   let shadow = trace(thing, { from: at.p + at.face * 0.02, dir: sunny, far: 20, soft: 0.05 }).near
   { color: at.m.color * (0.3 + 0.9 * max(dot(at.n, sunny), 0) * shadow), depth: at.t, n: at.n }
 shot = ray => see(thing, 50, lit, d => mix([0.8, 0.8, 1], [0.3, 0.5, 0.9], clamp(d.y)))(ray)
-# light in the air, added up at 24 points along the ray
-beam = ray => fold(24, 0, (s, i) =>
-  let p = ray.from + ray.dir * (2 + i * 0.25)
-  s + decay(-8 * max(length(p.xz - [1.5, 0]) - 0.1, 0)) * 0.03)
-painting = render(eye, ray => let r = shot(ray); { ...r, color: r.color + [0.2, 1, 0.3] * beam(ray) })
+# light in the air has no surface, so say how much of it there is at each point
+beam = p => { light: [0.2, 1, 0.3] * (0.12 * decay(-8 * max(length(p.xz - [1.5, 0]) - 0.1, 0))) }
+painting = render(eye, shot |> filled(beam, 12))
 picture = painting |> (p => store(p, { smooth: 6 })) |> (p => xy => screen(p(xy).color))
 ```
 
@@ -185,6 +183,27 @@ picture = render(camera([1, 1, 4.5], [0, 0, 0], 2.8), shot) |> (p => store(p, { 
 - Start `from` a little inside the surface. A higher `soak` is denser stuff.
 - A thin see-through cover, such as a clear case: trace it on its own beside everything else. Where it is nearest, `mix` what is behind it with its own colour. `scenes/frosted.zs` shows how.
 - **A mark that follows a curved surface,** such as a rim, a letter or a button: `raised(mark, skin, high)`. `mark` is a flat shape, `skin` the body.
+
+### Smoke, fire, cloud, haze
+
+These have no surface. Say what is at each point and `gather` adds it up along the ray: `gather(stuff, { from, dir, far })` gives `{ light, left }`, the light that arrives and the share of what lies behind that still shows. `stuff(p)` gives `{ thick, light }`: the share of light lost per length, and the light given per length. Leave one out and it is 0. **`shot |> filled(stuff, far)`** does this in front of a whole picture.
+
+```scene
+sun = normalize([-0.6, 0.5, 0.35])
+puff = p => clamp(3.2 * (layers(5, noise3)(p * 0.9 + 3) - 0.28) - 0.75 * length(p / [2.4, 1.05, 1.5]) ^ 2) * 4
+lit = p => decay(-0.35 * fold(4, 0, (sum, i) => sum + puff(p + sun * (0.12 + 0.35 * i))))
+cloud = p => let d = puff(p)
+  { thick: d, light: d * ([1, 0.9, 0.75] * (1.1 * lit(p)) + [0.18, 0.24, 0.36]) }
+sky = ray => { color: mix([0.5, 0.65, 0.85], [0.12, 0.28, 0.62], clamp(ray.dir.y * 1.6 + 0.3)), depth: 100, n: [0, 1, 0] }
+picture = render(camera([0, -0.6, 7], [0, 0.1, 0], 2), sky |> filled(cloud, 14)) |> (p => store(p, { smooth: 6 })) |> film(1)
+```
+
+- **Start from a soft outline and take noise away from it,** then `clamp`, so that most of the air is exactly 0. Empty air is skipped and costs almost nothing.
+- **Smoke and cloud send light back,** so their `light` is `thick` times a colour. Fire makes its own, so it needs little `thick`.
+- **Shadow inside a cloud:** a short `fold` that looks at a few points towards the lamp, like `lit` above. A `trace` or `gather` can't start inside stuff yet.
+- **Movement:** slide the noise with time, `p - [0, time * 2, 0]`, and leave the outline where it is.
+- Don't step along the ray yourself with `fold`. It is slower by ten times or more, and thin things fall between the steps.
+- `scenes/checks/fire.zs` is a full campfire.
 
 ## Trying it
 

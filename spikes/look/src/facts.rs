@@ -7,7 +7,7 @@ pub fn range(g: &G, ord: &[Id], dom: [I; 3], cap: &HashMap<Id, f32>, v: &mut Vec
     v.clear(); v.resize(g.ops.len(), (0.0, 0.0));
     for &i in ord { let x = |a: Id| v[a as usize];
         let mut r = match g.ops[i as usize] {
-            Var(k) => dom[(k - P) as usize], C(b) => { let c = f32::from_bits(b); (c, c) } Hit(..) | Read(..) | Lt(..) | And(..) | Or(..) | Not(_) => (f32::NEG_INFINITY, f32::INFINITY),
+            Var(k) => dom.get((k - P) as usize).copied().unwrap_or((f32::NEG_INFINITY, f32::INFINITY)), C(b) => { let c = f32::from_bits(b); (c, c) } Hit(..) | Read(..) | Lt(..) | And(..) | Or(..) | Not(_) => (f32::NEG_INFINITY, f32::INFINITY),
             Sub(a, b) if g.ops[b as usize] == Floor(a) => (0.0, 1.0), Sub(a, b) if g.ops[b as usize] == Round(a) => (-0.5, 0.5),
             Add(a, b) => (x(a).0 + x(b).0, x(a).1 + x(b).1), Sub(a, b) => (x(a).0 - x(b).1, x(a).1 - x(b).0),
             Mul(a, b) if a == b => { let (l, h) = x(a); let (p, q) = (l * l, h * h); (if l <= 0.0 && h >= 0.0 { 0.0 } else { p.min(q) }, p.max(q)) }
@@ -33,7 +33,7 @@ fn moves(g: &G, ord: &[Id], v: &[I], zero: &[Id]) -> Vec<([f32; 3], f32)> {
             let vector = |u: &[Id]| { let col: [f32; 3] = std::array::from_fn(|j| u.iter().map(|&q| x(q).0[j].powi(2)).sum::<f32>().sqrt());
                 let c1 = (0..3).map(|j| u.iter().map(|&q| x(q).0[j]).sum::<f32>()).fold(0.0, f32::max); let r1 = u.iter().map(|&q| x(q).0.iter().sum::<f32>()).fold(0.0, f32::max);
                 (col, n(col).min((c1 * r1).sqrt()).min(u.iter().map(|&q| x(q).1.powi(2)).sum::<f32>().sqrt())) };
-            d[i as usize] = match g.ops[i as usize] { _ if zero.contains(&i) => ([0.0; 3], 0.0), Var(k) => { let mut e = [0.0; 3]; e[(k - P) as usize] = 1.0; (e, 1.0) }
+            d[i as usize] = match g.ops[i as usize] { _ if zero.contains(&i) => ([0.0; 3], 0.0), Var(k) if k >= P + 3 => ([0.0; 3], 0.0), Var(k) => { let mut e = [0.0; 3]; e[(k - P) as usize] = 1.0; (e, 1.0) }
                 C(_) | Round(_) | Floor(_) | Hit(..) | Lt(..) | And(..) | Or(..) | Not(_) => ([0.0; 3], 0.0), Read(..) => ([f32::INFINITY; 3], f32::INFINITY),
                 Add(a, b) | Sub(a, b) => mix(a, 1.0, b, 1.0), Mul(a, b) => mix(a, mag(b), b, mag(a)),
                 Div(a, b) => { let m = if r(b).0 <= 0.0 && r(b).1 >= 0.0 { 0.0 } else { r(b).0.abs().min(r(b).1.abs()) }; mix(a, 1.0 / m, b, mag(a) / (m * m)) }

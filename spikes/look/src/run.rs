@@ -9,9 +9,9 @@ pub const BATCH: usize = 64;
 /// Most rays one picture may follow, one after another or side by side. Counters keep the search for
 /// where to look apart from the steps along single rays, so there are two for each.
 pub const RAYS: usize = 64;
-pub struct Worker { pub st: Vec<f32>, tmp: Vec<f32>, pub ids: Vec<Vec<[i32; 8]>>, cache: Vec<Vec<(u64, Arc<Code>)>>, pub steps: [u64; 2 * RAYS], pub evals: [u64; 2 * RAYS], pub no_cull: bool, brute: bool, pub time: [u64; 4], pub each: [u64; RAYS], old: Option<u32>, tune: [f32; 6], bend: bool, skip: [bool; BATCH] }
+pub struct Worker { pub st: Vec<f32>, tmp: Vec<f32>, pub ids: Vec<Vec<[i32; 8]>>, cache: Vec<Vec<(u64, Arc<Code>)>>, pub steps: [u64; 2 * RAYS], pub evals: [u64; 2 * RAYS], pub no_cull: bool, pub brute: bool, /** How much a step through stuff may miss, as a share of the light. */ pub rough: f32, pub time: [u64; 4], pub each: [u64; RAYS], old: Option<u32>, tune: [f32; 6], bend: bool, skip: [bool; BATCH] }
 fn tick() -> u64 { unsafe { std::arch::x86_64::_rdtsc() } }
-impl Worker { pub fn new(p: &Plan) -> Worker { Worker { st: vec![0.0; p.slots * 8 * BATCH], tmp: vec![0.0; p.slots * 8], ids: vec![vec![[0; 8]; BATCH]; p.rays.len()], cache: vec![vec![]; p.stages], steps: [0; 2 * RAYS], evals: [0; 2 * RAYS], time: [0; 4], each: [0; RAYS], old: std::env::var("OLD").ok().map(|v| v.parse().unwrap()), tune: { let v = std::env::var("TUNE").unwrap_or("0.4,0.06,0.1,400,2,0.1".into()); let v: Vec<f32> = v.split(',').map(|x| x.parse().unwrap()).collect(); [v[0], v[1], v[2], v[3], v[4], v[5]] }, bend: std::env::var("NO_BEND").is_err() && std::env::var("BRUTE").is_err(), no_cull: std::env::var("NO_CULL").is_ok() || std::env::var("BRUTE").is_ok(), brute: std::env::var("BRUTE").is_ok(), skip: [false; BATCH] } } }
+impl Worker { pub fn new(p: &Plan) -> Worker { Worker { st: vec![0.0; p.slots * 8 * BATCH], tmp: vec![0.0; p.slots * 8], ids: vec![vec![[0; 8]; BATCH]; p.rays.len()], cache: vec![vec![]; p.stages], steps: [0; 2 * RAYS], evals: [0; 2 * RAYS], time: [0; 4], each: [0; RAYS], old: std::env::var("OLD").ok().map(|v| v.parse().unwrap()), tune: { let v = std::env::var("TUNE").unwrap_or("0.4,0.06,0.1,400,2,0.1".into()); let v: Vec<f32> = v.split(',').map(|x| x.parse().unwrap()).collect(); [v[0], v[1], v[2], v[3], v[4], v[5]] }, bend: std::env::var("NO_BEND").is_err() && std::env::var("BRUTE").is_err(), no_cull: std::env::var("NO_CULL").is_ok() || std::env::var("BRUTE").is_ok(), brute: std::env::var("BRUTE").is_ok(), skip: [false; BATCH], rough: std::env::var("ROUGH").map_or(0.03, |v| v.parse().unwrap()) } } }
 fn get(st: &[f32], p: usize, n: usize, slot: usize) -> F { F::from_slice(&st[(p * n + slot) * 8..]) }
 fn put(st: &mut [f32], p: usize, n: usize, slot: usize, v: F) { v.copy_to_slice(&mut st[(p * n + slot) * 8..][..8]) }
 fn mask(st: &[f32], p: usize, n: usize, slot: usize) -> M { get(st, p, n, slot).to_bits().cast::<i32>().simd_ne(i32x8::splat(0)) }
@@ -40,7 +40,7 @@ fn rays(n: usize, r: &Ray, shape: &Shape, w: &mut Worker, ri: usize, np: usize, 
 fn trace(n: usize, r: &Ray, shape: &Shape, w: &mut Worker, ri: usize, np: usize) { if w.brute || w.old.map_or(r.has_soft, |o| o >> ri & 1 == 1) { follow(n, r, shape, w, ri, np) } else { chase(n, r, shape, w, ri, np) } }
 pub fn batch(p: &Plan, shapes: &[Shape], pics: &[*const f32], w: &mut Worker, np: usize, kept: Option<&Kept>) {
     let n = p.slots;
-    for stage in 0..p.stages { let t0 = tick();
+    for stage in 0..p.stages { let t0 = tick(); 
         for (ri, r) in p.rays.iter().enumerate().filter(|(_, r)| r.level + 1 == stage && !r.outs.is_empty()) { for q in 0..np {
             let hit = mask(&w.st, q, n, r.hits + 1); let mut left = hit.to_bitmask(); let ids = w.ids[ri][q];
             while left != 0 { let k = ids[left.trailing_zeros() as usize]; let m = i32x8::from_array(ids).simd_eq(i32x8::splat(k)) & hit; left &= !m.to_bitmask(); let c = p.surface(r, k as usize); let x = w.st[q * n * 8..].as_mut_ptr();
@@ -50,7 +50,7 @@ pub fn batch(p: &Plan, shapes: &[Shape], pics: &[*const f32], w: &mut Worker, np
             let c = match w.cache[stage].iter().position(|c| c.0 == key) { Some(i) => i, None => { w.cache[stage].push((key, p.stage(stage, key))); w.cache[stage].len() - 1 } };
             let x = w.st[q * n * 8..].as_mut_ptr(); unsafe { w.cache[stage][c].1.run(x, x, pics.as_ptr()) } }
         w.time[1] += tick() - t1;
-        for (ri, r) in p.rays.iter().enumerate().filter(|(_, r)| r.level == stage) { let t = tick(); if let Some(k) = kept { rays(n, r, &shapes[r.shape], w, ri, np, k) } else { trace(n, r, &shapes[r.shape], w, ri, np) } w.each[ri] += tick() - t }
+        for (ri, r) in p.rays.iter().enumerate().filter(|(_, r)| r.level == stage) { let t = tick(); if r.stuff.is_some() { crate::stuff::collect(n, r, w, ri, np); w.time[3] += tick() - t } else if let Some(k) = kept { rays(n, r, &shapes[r.shape], w, ri, np, k) } else { trace(n, r, &shapes[r.shape], w, ri, np) } w.each[ri] += tick() - t }
     }
 }
 /// Distance to a part's box: never more than the distance to the part.
