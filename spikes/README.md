@@ -22,3 +22,5 @@ Flags: `--draft`, `--h 540`, `--threads N`, `--cam orbit|still`, `--keep` (redra
 `e2e.sh` renders and encodes together. It needs `SvtAv1EncApp`, built from https://gitlab.com/AOMediaCodec/SVT-AV1 (4.3.0 was used here).
 
 `flicker.py a.y4m b.y4m` compares two 1080p clips frame by frame and needs numpy.
+
+`mathc/` compiles plain arithmetic to machine code and works out boxes and steepness from the formula alone. Run it with `RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C target-cpu=x86-64-v3" cargo run --release` inside that folder. It needs AVX2.

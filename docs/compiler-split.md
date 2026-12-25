@@ -1,75 +1,99 @@
-# What the compiler works out, and what we build in
+# Language direction
 
-Draft for discussion. Nothing here is built.
+Draft for discussion, second version. The first one proposed a list of built-in shapes; that is dropped. The real build has not started.
 
-## The rule I suggest
+## Goal
 
-**The compiler may do anything on its own that can't change the picture. Anything that can change the picture is a setting someone chose.**
+A general renderer for any game look, described entirely in math. The garage is only a speed test. The engine knows arithmetic, functions and how to follow a ray. It has no idea what a box is.
 
-## Three sources of information
+## Test: does plain math need built-in shapes to be fast?
 
-### 1. Built in: we write it once
+No. `spikes/mathc` compiles bare arithmetic to machine code (AVX2) and is told nothing about shapes.
 
-| What | Why it can't be worked out |
+| Union of boxes, 8 points at once | Compiled plain math | Hand-written shapes | Plain math, interpreted |
+|---|---|---|---|
+| 1 | 5 ns | 13 ns | 58 ns |
+| 10 | 30 ns | 51 ns | 499 ns |
+| 40 | 133 ns | 165 ns | 2,270 ns |
+
+The earlier advice to use whole-shape instructions was only right for an interpreter.
+
+The medium garage was also flattened into one formula of 6,132 operations. From that alone the compiler:
+
+- split it into 334 separate parts;
+- found the natural axes of every part;
+- found a tight box for all 331 single shapes, at most 1 mm too big;
+- compiled it all in about 5 ms.
+
+**Limits of this test.** It times formulas, not whole pictures. Finding the boxes took 83-113 ms on one core, which is too slow for a preview and has to come down. Timings vary between runs.
+
+## What the compiler can't work out by itself
+
+| Formula | Box found | Steepness proven | Steepness seen |
+|---|---|---|---|
+| Menger sponge | Tight | 1.0 | 1.0 |
+| Rippled sphere | Tight | 1.8 | 1.8 |
+| Rolling hills | Endless, correct | 1.7 | 1.4 |
+| Gyroid lattice in a ball | Tight | 2.1 | 1.0 |
+| Three blended blobs | Found | 3.5 | 1.0 |
+| Twisted box | **Missed on 2 axes** | **18.8** | 1.3 |
+| Quartic surface | Found | 306 | 181 |
+
+Steepness decides how far a ray can safely step. Too high a proven value is safe but slow.
+
+- **Facts fix most of it.** With sine written as bare arithmetic, the hills came out at 26,308. Two facts, "stays between -1 and 1" and "never steeper than its input", brought that to 1.7.
+- **The twisted box needs one more fact:** turning something doesn't change its size.
+- **Jumps are a hole in the current proof.** Where a repeated pattern doesn't line up at its seams, the steepness check misses the jump.
+- **Intent can't be worked out:** which detail matters, or whether an approximation looks acceptable.
+
+Proposal: never reject a formula for being hard. Fall back to range checks, which work on any formula, and have `cost` name the slow line and the fact that would help. The fallback's speed is untested.
+
+## Ideas from Lean 4
+
+| Lean | Here |
 |---|---|
-| Fast shapes: box, sphere, cylinder and so on | Each needs hand-tuned code. In the spike this was 6 to 10 times faster than general math |
-| Ways to combine: union, subtract, intersect, blend | The compiler needs exact rules for each |
-| Placement: move, rotate, scale, scatter | Same |
-| Defaults for the six surface values | A matter of taste |
-| Presets: preview, draft, final | A trade between speed and quality |
+| `+` and `if ... then ... else` are defined in Lean's own library (`src/Init/Notation.lean`) | Shapes, shaders and effects are library code in our language |
+| `@[csimp]` swaps a slow definition for a fast one, given a proof that they are equal | Speed rules can be added without touching the compiler |
+| `@[implemented_by]` does the same with no proof, on trust | An unproven fact is allowed but marked, and `check` tests it at sample points |
+| Compiler passes are written in Lean | Possible later, not for a first version |
 
-### 2. Worked out by the compiler from the functions
+We would not copy its proof system. It is far more than a renderer needs.
 
-| What | Example | What it buys |
+## Composing
+
+Everything is a function and `|>` chains them. The syntax is only a sketch.
+
+```
+ball   = p => length(p) - 1
+ripple = amount => shape => p => shape(p) + amount * sin(8 * p.x)
+
+rock   = ball |> ripple(0.1) |> twist(0.4) |> surface(stone |> moss(where: up) |> wet(0.6))
+world  = rock |> repeat(4) |> join(ground, blend: 0.3)
+
+look   = sunlight |> bounce(2) |> fog(0.02) |> toon(3) |> outline(2) |> bloom(0.3)
+detail = p => if distance(p, hero) < 5 then 1 else 0.3
+
+render(world, look, detail)
+```
+
+| Stage | Turns | Examples |
 |---|---|---|
-| The box each shape fits in | `cylinder(r: 0.2, h: 2)` fits in 0.4 x 2 x 0.4 | Tiles skip shapes that aren't there. The largest gain in the spike |
-| How fast a distance can change | `sphere(p, r: 1) + 0.1 * sin(8 * p.x)` can change 1.8 times too fast, so steps shrink to match | No holes in the surface |
-| What depends on time | The fan moves and the shelf doesn't | Redrawing only what moved |
-| Surface values that are always zero | Nothing has `clear` above 0 | No glass work at all |
-| Style effects that aren't used | No `outline` | No cost |
-| Shapes that repeat | 500 trees from one function | One copy in memory |
+| Space | a point into a point | twist, repeat, bend |
+| Shape | a distance into a distance | ripple, hollow, blend |
+| Surface | a surface into a surface | rust, wet, snow |
+| Light | a hit into a colour | sun, toon, fog |
+| Picture | an image into an image | bloom, outline, grading |
+| Settings | anything into a number | bounces, detail, step limit |
 
-In the spike, boxes were written by hand for each built-in shape, and moving parts were found by comparing two moments. Working these out from any function is untested.
+The compiler joins a chain into one formula, so the first four stages should add no calling overhead. Picture effects read neighbouring pixels, so they run as separate passes.
 
-### 3. Said by the scene's author
+`preview`, `draft` and `final` become ordinary library values that a scene can replace.
 
-- The world, camera, surfaces and style.
-- Bounces, if the preset's number is wrong for the scene.
-- A hint, only when the compiler asks for one.
+## Still open
 
-## Decisions for you
+1. **Is lighting written in the language too?** Suggested: yes. The engine offers "follow this ray"; the six surface values and the standard lighting become a library.
+2. **Can a scene load data, such as a scanned face or a photo texture?** Formulas can't practically reproduce those. The spec leaves out meshes.
 
-### A. Can scenes use their own distance math?
+## Suggested next spike
 
-1. Built-in shapes only. Always fast, but limits what agents can make.
-2. **Any math (recommended).** Built-in shapes stay fast. Custom math works but runs slower, and `cost` says so.
-
-### B. What happens when the compiler can't work something out?
-
-For example, it can't find a box for a custom shape.
-
-1. Render anyway, slowly.
-2. **Stop with an error that names the line and the fix (recommended).** Such as: "`wave` has no known size. Wrap it: `within(wave, box: [2, 1, 2])`."
-
-A wrong hint would cut the shape off. `check` can test hints at sample points, which catches most mistakes but not all.
-
-### C. How many fast shapes?
-
-1. A few, about 6.
-2. **About 12 (recommended):** box, sphere, cylinder, capsule, cone, torus, tube, ground, prism, wedge, plus a flat outline pulled straight or spun around an axis.
-3. Many, 30 or more.
-
-Everything else, such as bolts, wheels and shelves, would be a library written in the language. Agents can read it and add to it.
-
-### D. What can a scene change in a preset?
-
-1. Nothing.
-2. **Bounces only (recommended),** as the spec says. Everything else is chosen on the command line, so a draft is always quick.
-3. Everything.
-
-### E. Who controls shortcuts that change the picture?
-
-These include dropping far detail, approximate frosted blur, and counting only the nearest few glowing shapes.
-
-1. The compiler decides silently.
-2. **The preset decides, and `cost` lists what was applied (recommended).**
+Render one non-garage picture end to end from plain math, with chained surface, light and picture effects, and time the whole frame.

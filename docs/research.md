@@ -53,7 +53,7 @@ The lists also record what each tile depends on. That is what makes the fixed-ca
 
 ## Decisions this supports
 
-1. **Give the engine whole shapes, not single math operations.** An interpreter with box, cylinder and torus instructions ran within about 15% of compiled code on small shape lists. One instruction per math operation was 6 to 10 times slower.
+1. **Compile the math; don't build in shapes.** This reverses the first version of this report. An interpreter needs whole-shape instructions to be fast, but compiled plain math beat my hand-written shapes in a later test. See [compiler-split.md](compiler-split.md).
 2. **Start without a JIT compiler.** It would only help scene math that isn't built from known shapes. If that matters later, it needs a hand-written AVX2 emitter: [Cranelift](https://github.com/bytecodealliance/wasmtime), the usual Rust choice, is [reported to emit only 128-bit vectors](https://github.com/theSherwood/temen/issues/3418).
 3. **Have the compiler derive two facts for every function:** a bounding box, and how fast its value can change. Tile lists need the first. Safe marching needs the second. A function without a known box would land in every tile's list.
 4. **Have the compiler mark what depends on time.** The fixed-camera mode and grid reuse both rest on this.
@@ -96,7 +96,7 @@ For the medium garage:
 | [Lipschitz Pruning](https://wbrbr.org/publications/LipschitzPruning/) (Eurographics 2025) | Prunes a scene per cell using slope limits, without interval arithmetic. Up to 629x on a GPU | Built and measured: this is the grid |
 | [Synchronized tracing](https://arxiv.org/abs/2304.09673) (Zanni, 2023; [journal version](https://doi.org/10.1145/3702227)) | Shape lists per screen tile, no preprocessing when shapes move | Close to the tile lists, which I reached separately |
 | [Accelerating Signed Distance Functions](https://perso.liris.cnrs.fr/eric.galin/Articles/2025-lod.pdf) (2025) | Cheap stand-ins and detail levels inside the scene tree. 4x to over 1,000x on a CPU | Untested. Best lead for forests and far detail |
-| [The Prospero Challenge](https://www.mattkeeter.com/projects/prospero/) (2025) | The fastest CPU entry uses whole-shape instructions | Agrees with decision 1 |
+| [The Prospero Challenge](https://www.mattkeeter.com/projects/prospero/) (2025) | The fastest CPU entry uses whole-shape instructions | True for interpreters; compiled math did better in our test |
 | [Render-context encoding](https://iphome.hhi.de/eisert/papers/icip10b.pdf) (2010) | Passing the renderer's motion to the encoder saved about 25% of encoding time in H.264 | Low priority, since encoding is not the bottleneck |
 | [Occlusion-point reuse](https://arxiv.org/abs/2607.23122) (July 2026) | Shares shadow samples between neighbouring pixels, on a GPU | Untested. Aimed at soft shadows |
 | [Frontier3DBench](https://arxiv.org/abs/2611.09017) (November 2026) | Agents' interactive worlds score 83/100 on single mechanisms but 21/100 on motion clearance | See below |
@@ -139,6 +139,6 @@ These are ordinary engine work, so they belong in the real engine and not in ano
 
 ## Recommended next step
 
-Agree on what the compiler works out and what is built in: [compiler-split.md](compiler-split.md). Then build the smallest full version.
+Settle the [language direction](compiler-split.md), then render one full picture from plain math before building the smallest full version.
 
 To rerun the numbers, see [spikes/README.md](../spikes/README.md).
