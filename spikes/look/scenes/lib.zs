@@ -74,6 +74,8 @@ soft_min = k => known((a, b) => let h = max(k - abs(a - b), 0) min(a, b) - h * h
 soft_max = k => (a, b) => -soft_min(k)(-a, -b)
 blend = (k, b) => a => p => soft_min(k)(a(p), b(p))
 cut = b => a => p => max(a(p), -b(p))
+# a raised pattern that follows a surface: `mark(p)` is a flat shape's distance, `skin` the body it lies on
+raised = (mark, skin, high = 0.03) => p => max(mark(p), abs(skin(p)) - high)
 
 # ---- curved bodies
 # a smooth line through a few points, left to right: curve([[0, 1], [2, 3], [5, 0]])(x) gives y. It is flat beyond both ends.
@@ -206,6 +208,10 @@ through = (bounces, skins, medium, solids, lit, sky, far = 20) => ray =>
     else { from: h.at + out * 0.008, dir: out, left, color, on: 1 }
   let end = fold(bounces, { from: ray.from, dir: ray.dir, left: [1, 1, 1], color: [0, 0, 0], on: 1 }, (s, i) => hop(s))
   end.color + end.left * end.on * sky(end.dir)
+# how much light gets from `from` along `dir` through cloudy stuff such as wax, skin, frosted plastic or leaves: 1 is all, 0 none.
+# `soak` is the loss per length inside `shape`, `far` how far to look. One rule for thin edges that glow and thick parts that shade
+seep = (shape, from, dir, far, soak) => let step = far / 12
+  decay(max(-soak * step * fold(12, 0, (s, i) => s + smooth(step * 0.5, -step * 0.5, shape(from + dir * (step * (i + 0.5))))), -200))
 # a soft square lamp far away, as a shiny surface sees it: 1 inside, 0 outside. `to` is where it hangs, `edge` how soft
 softbox = (d, to, wide, high, edge = 0.1) => let c = normalize(to) let r = normalize(cross(c, [0, 1, 0.01])) let u = cross(r, c) let k = dot(d, c)
   if k > 0 then smooth(wide + edge, wide, abs(dot(d, r)) / max(k, 0.01)) * smooth(high + edge, high, abs(dot(d, u)) / max(k, 0.01)) else 0

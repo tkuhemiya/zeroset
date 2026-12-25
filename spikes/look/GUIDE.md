@@ -148,6 +148,25 @@ picture = render(camera([0, 0.8, 5], [0, 0, 0], 3), shot) |> (p => store(p, { sm
 - Polished metal: `color * room(reflect(at.dir, at.n))`. Its colour is all reflection, so it needs a `room` with bright and dark in it.
 - `scenes/bottle.zs` is a full example.
 
+### Wax, frosted plastic, skin, leaves
+
+Light goes into these and comes out coloured. `seep(shape, from, dir, far, soak)` gives how much light gets through the stuff between a point and a lamp: thin edges glow and thick parts shade, with no shadow rays.
+
+```scene
+soap = extrude(polygon([[0, 1], [0.27, 0.37], [0.95, 0.31], [0.43, -0.14], [0.59, -0.81], [0, -0.45], [-0.59, -0.81], [-0.43, -0.14], [-0.95, 0.31], [-0.27, 0.37]], 0.12), 0.25, 0.12) |> spin(0.5)
+lamp = normalize([-0.6, 0.6, 0.5])
+soft_light = at =>
+  let through_ = seep(soap, at.p - at.n * 0.05, lamp, 1.5, 1.5)
+  let wrap = clamp((dot(at.n, lamp) + 0.7) / 1.7)
+  { color: [0.2, 0.7, 0.6] * (0.05 + 0.25 * wrap * (0.3 + 0.7 * through_) + 0.45 * through_), depth: at.t, n: at.n }
+shot = see(soap |> paint(matte([1, 1, 1])), 30, soft_light, d => [0.01, 0.01, 0.02])
+picture = render(camera([1, 1, 4.5], [0, 0, 0], 2.8), shot) |> (p => store(p, { smooth: 6 })) |> film(1.2)
+```
+
+- Start `from` a little inside the surface. A higher `soak` is denser stuff.
+- A thin see-through cover, such as a clear case: trace it on its own beside everything else. Where it is nearest, `mix` what is behind it with its own colour. `scenes/frosted.zs` shows how.
+- **A mark that follows a curved surface,** such as a rim, a letter or a button: `raised(mark, skin, high)`. `mark` is a flat shape, `skin` the body.
+
 ## Trying it
 
 One command changes the scene, draws it, and says what a picture can't show:
