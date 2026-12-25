@@ -99,10 +99,10 @@ spine = curve([[-2, 0.7], [-0.9, 0.7], [-0.4, 1.2], [0.5, 1.2], [1, 0.75], [2, 0
 plan = curve([[-2, 0.6], [-1.2, 0.85], [1.2, 0.85], [2, 0.5]], 0.3)
 wheel_at = [1.2, 0.35]
 hull_shape = hull(-2, 2,
-  (x, z) => spine(x) - 0.15 * z * z + 0.15 * bump(x - wheel_at.x, 0.7) * bump(z - 0.65, 0.3),
+  (x, z) => spine(x) - 0.15 * z * z + 0.25 * bump(x - wheel_at.x, 0.8) * bump(z - 0.65, 0.4),
   (x, z) => 0.2,
   (x, y) => plan(x) - 0.3 * max(y - 0.6, 0), 0.12)
-arch = p => max(length(p.xy - wheel_at) - 0.4, 0.5 - abs(p.z))
+arch = p => max(length(p.xy - wheel_at) - 0.38, 0.5 - abs(p.z))
 picture = clay(hull_shape |> cut(arch), sides([0, 0.6, 0], 2.2))
 ```
 
