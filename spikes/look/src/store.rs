@@ -1,6 +1,6 @@
 //! Results kept on disk between runs, each named by a hash of everything it was made from.
 //! Nothing is ever changed in place: a different formula has a different name.
-use std::{collections::HashMap, io::Write, os::fd::AsRawFd, os::unix::fs::MetadataExt, sync::{atomic::{AtomicUsize, Ordering::Relaxed}, Arc, Mutex, RwLock}};
+use std::{hash::{BuildHasherDefault, Hasher}, io::Write, os::fd::AsRawFd, os::unix::fs::MetadataExt, sync::{atomic::{AtomicUsize, Ordering::Relaxed}, Arc, Mutex, RwLock}};
 /// 128-bit running hash.
 #[derive(Clone, Copy)]
 pub struct Hash(u64, u64);
@@ -12,6 +12,13 @@ impl Hash {
     pub fn bytes(&mut self, b: &[u8]) { self.add(b.len() as u64); for c in b.chunks(8) { let mut v = [0u8; 8]; v[..c.len()].copy_from_slice(c); self.add(u64::from_le_bytes(v)) } }
     pub fn get(mut self) -> u128 { self.add(1); self.add(2); (self.0 as u128) << 64 | self.1 as u128 }
 }
+/// Tables with a quick hash: inputs here are never hostile.
+#[derive(Default, Clone, Copy)]
+pub struct Quick(u64);
+impl Hasher for Quick { fn finish(&self) -> u64 { self.0 ^ self.0 >> 32 } fn write(&mut self, b: &[u8]) { for c in b.chunks(8) { let mut v = [0u8; 8]; v[..c.len()].copy_from_slice(c); self.write_u64(u64::from_le_bytes(v)) } }
+    fn write_u64(&mut self, v: u64) { self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x9e37_79b9_7f4a_7c15) } fn write_u32(&mut self, v: u32) { self.write_u64(v as u64) } fn write_u16(&mut self, v: u16) { self.write_u64(v as u64) } fn write_u8(&mut self, v: u8) { self.write_u64(v as u64) } fn write_usize(&mut self, v: usize) { self.write_u64(v as u64) } }
+pub type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<Quick>>;
+pub type HashSet<K> = std::collections::HashSet<K, BuildHasherDefault<Quick>>;
 /// Which engine this is. Saved results from any other build are never used.
 pub fn engine() -> u128 { let mut h = Hash::new(1); if let Ok(m) = std::fs::metadata("/proc/self/exe") { for v in [m.len(), m.mtime() as u64, m.mtime_nsec() as u64] { h.add(v) } } h.get() }
 
@@ -22,7 +29,7 @@ const HEAD: usize = 32;
 impl Store {
     /// The file is mapped as runnable, because it holds machine code.
     fn open(path: String) -> Store {
-        let mut s = Store { map: HashMap::new(), ptr: std::ptr::null(), new: Default::default(), path, hits: 0.into(), misses: 0.into() };
+        let mut s = Store { map: HashMap::default(), ptr: std::ptr::null(), new: Default::default(), path, hits: 0.into(), misses: 0.into() };
         let Ok(f) = std::fs::File::open(&s.path) else { return s }; let len = f.metadata().map_or(0, |m| m.len() as usize); if len == 0 { return s }
         let p = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_EXEC, libc::MAP_PRIVATE | libc::MAP_POPULATE, f.as_raw_fd(), 0) }; if p as isize == -1 { return s }
         s.ptr = p as *const u8; let b = unsafe { std::slice::from_raw_parts(s.ptr, len) }; let mut at = 0;

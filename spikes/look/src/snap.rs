@@ -1,7 +1,8 @@
 //! What the last run drew, kept in a mapped file and changed in place, with a note for every 8x8 block of where its rays
 //! went and what they landed on. That tells which blocks a change can reach.
+use crate::store::HashMap;
 use crate::{graph::{Op::*, *}, plan::*, run::Worker, store::Hash};
-use std::{collections::HashMap, os::fd::AsRawFd, sync::atomic::{AtomicU64, Ordering::SeqCst}};
+use std::{os::fd::AsRawFd, sync::atomic::{AtomicU64, Ordering::SeqCst}};
 /// One kind of ray over one block: a box around where rays start, one around where they end, widened by their softness.
 /// Every ray lies in the hull of the two. `parts`: what they landed on.
 #[derive(Clone, Copy)] #[repr(C)]
@@ -30,7 +31,7 @@ pub struct Part { pub name: u128, pub lo: [f32; 3], pub hi: [f32; 3], pub pad: [
 pub struct Room { pub w: usize, pub h: usize, pub bw: usize, pub bh: usize, sig: usize, parts: usize, surf: usize, notes: usize, listed: usize, img: usize, raw: usize, plane: usize, pub nr: usize, pub nc: usize }
 pub const PARTS: usize = 64;
 /// A mapped file, or plain memory.
-pub struct Snap { ptr: *mut u8, len: usize, pub rooms: Vec<Room>, pub strips: usize, pub ok: bool, pub kept: bool }
+pub struct Snap { _file: Option<std::fs::File>, ptr: *mut u8, len: usize, pub rooms: Vec<Room>, pub strips: usize, pub ok: bool, pub kept: bool }
 unsafe impl Sync for Snap {} unsafe impl Send for Snap {}
 impl Drop for Snap { fn drop(&mut self) { unsafe { libc::munmap(self.ptr as _, self.len); } } }
 impl Snap {
@@ -38,11 +39,15 @@ impl Snap {
     pub fn open(path: Option<String>, sizes: &[(usize, usize, usize, usize, usize)], strips: usize) -> Snap {
         let mut at = 4096; let mut take = |n: usize| { let a = at; at = (at + n).next_multiple_of(4096); a }; let mut h = Hash::new(7); h.add(crate::store::engine() as u64); h.add(strips as u64);
         let rooms = sizes.iter().map(|&(w, hh, nc, nraw, nr)| { for v in [w, hh, nc, nraw, nr] { h.add(v as u64) } let (bw, bh) = (w.div_ceil(8), hh.div_ceil(8)); let plane = w * hh; Room { w, h: hh, bw, bh, sig: take(16), parts: take(PARTS * nr.max(1) * size_of::<Part>()), surf: take(PARTS * nr.max(1) * 16), notes: take(bw * bh * nr * size_of::<Note>()), listed: take(bw * bh * 8), img: take(plane * 4 * nc), raw: take(plane * 4 * nraw), plane, nr, nc } }).collect(); let strips = take(strips); let len = at; let id = h.get() as u64;
-        let kept = path.is_some(); let (ptr, ok) = unsafe { match path { None => (libc::mmap(std::ptr::null_mut(), len, 3, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0), false),
-            Some(p) => { let f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&p).expect("can't open the saved picture"); let same = f.metadata().unwrap().len() == len as u64; if !same { f.set_len(0).unwrap(); f.set_len(len as u64).unwrap() }
+        // someone else drawing the same picture? Then draw it without saving
+        let file = path.and_then(|p| { let f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&p).expect("can't open the saved picture"); (unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(f) });
+        let kept = file.is_some(); let (ptr, ok) = unsafe { match &file { None => (libc::mmap(std::ptr::null_mut(), len, 3, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0), false),
+            Some(f) => { let same = f.metadata().unwrap().len() == len as u64; if !same { f.set_len(0).unwrap(); f.set_len(len as u64).unwrap() }
                 let m = libc::mmap(std::ptr::null_mut(), len, 3, libc::MAP_SHARED, f.as_raw_fd(), 0); (m, same && (*(m as *const AtomicU64)).load(SeqCst) == id) } } }; assert!(ptr as isize != -1, "no room for the picture");
-        let s = Snap { ptr: ptr as *mut u8, len, rooms, strips, ok, kept }; unsafe { *(s.ptr.add(8) as *mut u64) = id } s.mark(0); s
+        let s = Snap { _file: file, ptr: ptr as *mut u8, len, rooms, strips, ok, kept }; unsafe { *(s.ptr.add(8) as *mut u64) = id } s.mark(0); s
     }
+    /// Remember exactly what was asked for, so the same question can be answered without any work.
+    pub fn asked(&self, key: u128, w: usize, h: usize, strip: usize) { let v: &mut [u64] = self.arr(16, 6); v.copy_from_slice(&[key as u64, (key >> 64) as u64, self.strips as u64, w as u64, h as u64, strip as u64]) }
     fn mark(&self, v: u64) { unsafe { (*(self.ptr as *const AtomicU64)).store(v, SeqCst) } }
     /// Only from here on may the next run trust what is in the file.
     pub fn finish(&self) { if self.kept { self.mark(unsafe { *(self.ptr.add(8) as *const u64) }) } }
@@ -57,12 +62,17 @@ impl Snap {
     pub fn raw(&self, k: usize, c: usize) -> *mut f32 { let r = &self.rooms[k]; unsafe { self.ptr.add(r.raw + c * r.plane * 4) as *mut f32 } }
     #[allow(clippy::mut_from_ref)] pub fn bytes(&self, at: usize, n: usize) -> &mut [u8] { self.arr(self.strips + at, n) }
 }
+/// The finished picture, if nothing at all changed since the last run.
+pub fn again(path: &str, key: u128) -> Option<Vec<u8>> {
+    use std::os::unix::fs::FileExt; let f = std::fs::File::open(path).ok()?; let mut b = [0u8; 64]; f.read_exact_at(&mut b, 0).ok()?; let v: Vec<u64> = b.chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect(); if v[0] == 0 || v[0] != v[1] || v[2] != key as u64 || v[3] != (key >> 64) as u64 { return None }
+    let (w, h, strip) = (v[5] as usize, v[6] as usize, v[7] as usize); let mut d = vec![0u8; h.div_ceil(crate::png_out::ROWS) * strip]; f.read_exact_at(&mut d, v[4]).ok()?; Some(crate::png_out::file(w, h, &d.chunks(strip).collect::<Vec<_>>()))
+}
 /// Which places of earlier pictures a block can read.
 pub struct Reads { g: G, ord: Vec<Id>, list: Vec<(usize, Option<(Id, Id)>)> }
 impl Reads {
     /// `owner`: which picture a value belongs to, and that picture's width.
     pub fn new(p: &Plan, owner: &dyn Fn(usize) -> (usize, usize)) -> Reads {
-        let mut g = G::default(); let mut list = vec![]; let mut seen = HashMap::new();
+        let mut g = G::default(); let mut list = vec![]; let mut seen = HashMap::default();
         for &i in p.used.iter() { let Read(c, at) = p.g.ops[i as usize] else { continue }; let (pic, w) = owner(c as usize); if seen.insert((pic, at), ()).is_some() { continue }
             let xy = if let Add(a, b) = p.g.ops[at as usize] { let row = |i: Id| if let Mul(y, k) = p.g.ops[i as usize] { if p.g.val(k) == Some(w as f32) { Some(y) } else if p.g.val(y) == Some(w as f32) { Some(k) } else { None } } else { None }; row(a).map(|y| (b, y)).or(row(b).map(|y| (a, y))) } else { None };
             // only positions that come straight from the pixel can be bounded
@@ -72,7 +82,7 @@ impl Reads {
     pub fn any(&self) -> bool { !self.list.is_empty() }
     /// Does this stretch of the picture read a changed block? `tmp` is scratch space.
     pub fn changed(&self, x: (f32, f32), y: (f32, f32), done: &[Changed], tmp: &mut Vec<(f32, f32)>) -> bool {
-        tmp.clear(); crate::facts::range(&self.g, &self.ord, [x, y, (0.0, 0.0)], &HashMap::new(), tmp);
+        tmp.clear(); crate::facts::range(&self.g, &self.ord, [x, y, (0.0, 0.0)], &HashMap::default(), tmp);
         self.list.iter().any(|&(pic, xy)| { let c = &done[pic]; if !c.any { return false } let Some((x, y)) = xy else { return true }; let b = |v: f32, n: usize| (v.max(0.0) as usize / 8).min(n - 1); let wider = |v: (f32, f32)| (v.0 - 1.0, v.1 + 1.0); let (x, y) = (wider(tmp[x as usize]), wider(tmp[y as usize])); if x.0.is_nan() || x.1.is_nan() || y.0.is_nan() || y.1.is_nan() { return true }
             (b(y.0, c.bh)..=b(y.1, c.bh)).any(|j| c.blocks[j * c.bw + b(x.0, c.bw)..=j * c.bw + b(x.1, c.bw)].iter().any(|v| *v)) })
     }

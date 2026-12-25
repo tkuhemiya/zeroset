@@ -33,6 +33,8 @@ RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C target-cpu=x86-64-v3" cargo run --release -- sce
 
 `--picture` picks any definition in the file, such as `cartoon`, `neon`, `picture_half` or `check_drawing`. `--size 960x540`, `--threads 1`, `--time 2.5` and `--runs 3` also work. It needs AVX2.
 
+`--save <folder>` keeps results between runs, so the next run redraws only what an edit can reach. Use a private folder: it holds machine code that gets run. See [saving work](../docs/saving-work.md).
+
 Set these to test the engine itself:
 
 - `BRUTE=1` draws the slow reference picture.

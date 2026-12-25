@@ -1,6 +1,7 @@
 //! Turns a formula into one that answers for a whole region at once: the lowest and highest value
 //! anywhere inside, and the fastest it can fall along a ray. The result is ordinary arithmetic, so
 //! the same compiler turns it into machine code.
+use crate::store::HashSet;
 use crate::graph::{Op::*, *};
 /// Value range `lo..hi`, range of the rate of change along the ray `dl..dh`, and whether it can jump.
 /// For yes/no values `lo` is "certainly" and `hi` is "possibly".
@@ -72,7 +73,7 @@ pub fn over(g: &G, roots: &[Id], dom: f32, walls: &[Id]) -> (G, Vec<[Id; 5]>) {
 }
 /// Roundings that can make the value jump: those not under a promise of steepness.
 pub fn walls(g: &G, root: Id) -> Vec<Id> {
-    let (mut st, mut seen, mut out) = (vec![root], std::collections::HashSet::new(), vec![]);
+    let (mut st, mut seen, mut out) = (vec![root], HashSet::default(), vec![]);
     while let Some(i) = st.pop() { if !seen.insert(i) { continue } match g.ops[i as usize] { Known(k, _) if g.facts[k as usize].steep.is_finite() => st.extend(&g.facts[k as usize].inputs), o => { if let Floor(_) | Round(_) = o { out.push(i) } st.extend(o.args().into_iter().flatten()) } } }
     // a rounding of something that itself only changes at another wall (a cell's random number) isn't one
     out.retain(|&i| { let mut st: Vec<Id> = g.ops[i as usize].args().into_iter().flatten().collect(); while let Some(k) = st.pop() { match g.ops[k as usize] { Var(_) => return true, Floor(_) | Round(_) => {} o => st.extend(o.args().into_iter().flatten()) } } false });

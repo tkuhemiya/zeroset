@@ -1,5 +1,4 @@
 //! Arithmetic graph. This is all the engine knows about: no shapes, no lights, no materials.
-use std::collections::HashMap;
 pub type Id = u32;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Op {
@@ -13,6 +12,7 @@ pub enum Op {
     /// Same value as `.1`, plus facts number `.0`.
     Known(u16, Id),
 }
+use crate::store::HashMap;
 use Op::*;
 #[derive(Clone, PartialEq, Debug)]
 pub struct Fact { pub inputs: Vec<Id>, pub low: f32, pub high: f32, pub steep: f32, pub bend: f32, pub average: bool }
@@ -100,7 +100,7 @@ impl G {
     /// A name for some formulas that is the same in every run. With `loose`, plain numbers are left out of the name and
     /// listed there instead, so formulas that differ only in their numbers share it.
     pub fn name(&self, ord: &[Id], roots: &[(Id, usize)], kind: u64, mut loose: Option<&mut Vec<u32>>) -> u128 {
-        let mut h = crate::store::Hash::new(kind); let mut at = vec![0u32; self.ops.len()]; let mut seen: HashMap<u32, u64> = HashMap::new();
+        let mut h = crate::store::Hash::new(kind); let mut at = vec![0u32; self.ops.len()]; let mut seen: HashMap<u32, u64> = HashMap::default();
         for (n, &i) in ord.iter().enumerate() { at[i as usize] = n as u32; let o = self.ops[i as usize];
             let tag = match o { Var(v) => 1 << 8 | v as u64, C(b) => match &mut loose { Some(l) if !SPECIAL.contains(&b) => 2 << 32 | *seen.entry(b).or_insert_with(|| { l.push(b); l.len() as u64 - 1 }), _ => 3 << 32 | b as u64 }, Hit(a, b) => 4 << 32 | (a as u64) << 8 | b as u64, Add(..) => 5, Sub(..) => 6, Mul(..) => 7, Div(..) => 8, Min(..) => 9, Max(..) => 10, Lt(..) => 11, And(..) => 12, Or(..) => 13, Abs(_) => 14, Sqrt(_) => 15, Round(_) => 16, Floor(_) => 17, Not(_) => 18, Sel(..) => 19, Read(c, _) => 20 << 32 | c as u64,
                 Known(k, _) => { let f = &self.facts[k as usize]; for v in [f.low, f.high, f.steep, f.bend] { h.add(v.to_bits() as u64) } h.add(f.average as u64); for &q in &f.inputs { h.add(at[q as usize] as u64) } 21 } };
@@ -119,7 +119,13 @@ impl G {
     }
     pub fn know(&mut self, t: Fact, body: Id) -> Id { let k = self.facts.iter().position(|x| *x == t).unwrap_or_else(|| { self.facts.push(t); self.facts.len() - 1 }); self.op(Known(k as u16, body)) }
     /// The same formulas with P replaced by `at`.
-    pub fn at(&mut self, roots: &[Id], at: [Id; 3]) -> Vec<Id> { let from = self.clone(); self.copy(&from, roots, true, |_, i| match from.ops[i as usize] { Var(k) if k >= P => Some(at[(k - P) as usize]), _ => None }) }
+    pub fn at(&mut self, roots: &[Id], at: [Id; 3]) -> Vec<Id> {
+        let mut m = vec![0; self.ops.len()];
+        for i in self.order(roots, true) { let q = self.ops[i as usize]; m[i as usize] = match q { Var(k) if k >= P => at[(k - P) as usize], Var(_) | C(_) | Hit(..) => i,
+            Known(k, a) => { let mut t = self.facts[k as usize].clone(); for x in &mut t.inputs { *x = m[*x as usize] } let a = m[a as usize]; self.know(t, a) }
+            q => { let n = q.map(|a| m[a as usize]); if n == q { i } else { self.op(n) } } } }
+        roots.iter().map(|&r| m[r as usize]).collect()
+    }
     /// Slopes of `root` along P's three axes, by the rules of calculus.
     pub fn slopes(&mut self, root: Id) -> [Id; 3] {
         let ord = self.order(&[root], false); let z = self.c(0.0); let one = self.c(1.0);

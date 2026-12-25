@@ -1,6 +1,6 @@
 # Saving work between runs
 
-25 December 2026. Research and a few measurements. Nothing here is built yet.
+25 December 2026. Research, then a working test in `spikes/look` (run with `--save <folder>`). Results are at the end.
 
 **The idea:** treat the whole picture as one graph of math. Take longer on the first run, save each result with the inputs it depends on, and recompute only what a change can reach.
 
@@ -47,8 +47,6 @@ An earlier test on the garage reused shadows between video frames. It matched we
 | [Blood](https://github.com/anomalyco/blood) | Type checks, test results and compiled code | Reuses callers when only a function's body changed. It reports about 0.2 s to recheck a one-line change in 3.6 million lines |
 | [Fidget](https://mattkeeter.com/research/fidget-2024.pdf) | Not a cache. It makes shorter programs for each region of space | Shorter per-region programs could be saved with an object |
 
-[Zerolang](https://zerolang.ai/) is a set of tools for agents that write machine code directly. In the pages read, it had nothing on reusing compiled results.
-
 **Lightspeed's numbers.** A film shot took 3,406 seconds to render. The first run of their system took 931 seconds. After that, changing one light gave a rough picture in 0.1 seconds and the full one in 2.7. They credit about 100x to splitting and saving, and another 20x to the graphics card. Their limits matter: camera and shapes were fixed, and it followed no rays. We would be going further than they did.
 
 ## What this could look like here
@@ -69,6 +67,43 @@ Steps 4 and 5 would be filled in where rays actually go, because the land and fo
 - Fine shadow edges need fine storage, or a fresh ray where the stored values disagree.
 - Reflections depend on the camera and can be saved only in part.
 
-## Suggested first test
+## Test results
 
-Steps 1 to 4 and 6, on the islands scene. Time a first run, an unchanged rerun, a camera move, a colour change and a moved tower. Check that each picture matches a clean run. Add saved light after that, because it is the hardest to keep correct.
+Islands at dusk with edge smoothing and glow, whole command, 4 cores, medians in milliseconds. Timings vary by 15-20% on this machine. Each edit was made after a saved run of the original scene.
+
+| | 1920x1080 | 640x360 | 256x144 |
+|---|---|---|---|
+| Without saving | 819 | 234 | 94 |
+| First run, saving | 952 | 253 | 101 |
+| Nothing changed | 8 | 3 | 3 |
+| Only a comment changed | 29 | 25 | 25 |
+| Film brightness | 75 | 32 | 26 |
+| Tower colour | 110 | 60 | 38 |
+| Ball added | 132 | 68 | 48 |
+| Tower made thinner | 225 | 110 | 60 |
+| Whole ruin moved | 228 | 108 | 56 |
+| Sun moved | 908 | 219 | 70 |
+| Camera moved | 867 | 239 | 68 |
+
+Saved files take 135 MB at 1080p, 15 MB at 640x360 and 2 MB at 256x144.
+
+**Accuracy.** 104 random edits, made on top of each other in eight chains (dusk, cartoon, neon, two versions with sparse shadows and a check drawing), were each compared with a clean run at 640x360. The worst had 0.012% of pixels off by more than 8 levels of 255. Those few pixels can be far off: they sit on thin edges, where a ray steps slightly differently when its neighbours aren't drawn with it. Changes to the camera or sun redraw everything.
+
+### What was built
+
+- **Machine code by name.** Plain numbers are left out of the name, so a moved camera or a new colour reuses the same code.
+- **Facts by name:** boxes, steepness, bends.
+- **The last picture, changed in place.** Every 8x8 block has a note of where its rays went and what they landed on. A block is drawn again only if a changed part lies in that path, or if the colour of something it landed on changed.
+- **Changed values only.** Glow, film and the PNG redo only what reads a block whose values really changed.
+- Setup also got faster for every run (planning went from about 10 to 3 ms), by no longer copying the whole formula graph.
+
+### What was not built, and why
+
+**Saved empty space.** An experiment told every ray in advance where it would land. That is better than any saved grid could do. Total work fell from about 2,500 to 1,450 ms of core time, and most of that came from sun shadows (about 920 to 340). Camera rays only went from 650 to 470. So for camera moves, saved shadows are worth trying and saved space is not. The limit for a camera move is roughly 1.7x with exact surfaces.
+
+### Known limits
+
+- Changing the camera, the sun, or the shape of the land or forest redraws everything. Changing only their colour redrew 10-37% in the tests.
+- Only the last picture is kept for each scene file, look and size. The file of machine code and facts only grows, and nothing trims it.
+- The saved folder holds machine code that gets run, so it must be private to the user.
+- Saved results are tied to one build of the engine.

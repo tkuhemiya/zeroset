@@ -1,4 +1,5 @@
 //! Formula to AVX2 machine code, eight points at a time.
+use crate::store::HashMap;
 use crate::graph::{Op::*, *};
 use iced_x86::code_asm::{registers::*, *};
 pub struct Code { ptr: *mut u8, cap: usize, pub bytes: usize, consts: Vec<[f32; 8]>, pub ops: usize }
@@ -29,7 +30,7 @@ pub fn compile(g: &G, roots: &[(Id, usize)]) -> Code {
     let args = |i: Id| -> Vec<Id> { if let Some((p, q, c, _)) = fused[i as usize] { vec![p, q, c] } else { g.ops[i as usize].args().into_iter().flatten().collect() } };
     let mut uses: Vec<Vec<usize>> = vec![vec![]; n0]; for (n, &i) in ord.iter().enumerate() { for a in args(i) { uses[a as usize].push(n) } }
     let mut a = CodeAssembler::new(64).unwrap();
-    let (mut consts, mut kpos) = (vec![], std::collections::HashMap::new());
+    let (mut consts, mut kpos) = (vec![], HashMap::default());
     let mut reg: [Option<Id>; 16] = [None; 16]; let mut at: Vec<Option<usize>> = vec![None; n0]; let mut slot: Vec<Option<i32>> = vec![None; n0]; let mut free: Vec<i32> = vec![]; let mut slots = 0;
     const FRAME: i32 = 1000;
     a.push(rbp).unwrap(); a.mov(rbp, rsp).unwrap(); a.sub(rsp, 32 * FRAME + 32).unwrap(); a.and(rsp, -32i32).unwrap();

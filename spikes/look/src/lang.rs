@@ -1,7 +1,8 @@
 //! The language: numbers, vectors, records and functions. Running a scene program doesn't draw
 //! anything. It produces the arithmetic that will.
+use crate::store::HashMap;
 use crate::graph::{Op::*, *};
-use std::{collections::{BTreeMap, HashMap}, rc::Rc};
+use std::{collections::BTreeMap, rc::Rc};
 #[derive(Clone, Debug, PartialEq)]
 enum T { Num(f32), Id(String), Sym(&'static str) }
 #[derive(Clone, Debug)]
@@ -67,7 +68,7 @@ pub struct Lang { pub g: G, pub traces: Vec<Trace>, pub shapes: Vec<Shape>, pub 
 const PRIMS: [&str; 16] = ["abs", "sqrt", "floor", "round", "min", "max", "sum", "count", "fold", "slope", "trace", "store", "known", "raw", "list", "print"];
 
 impl Lang {
-    pub fn new(size: (usize, usize), time: f32) -> Lang { let mut l = Lang { g: G::default(), traces: vec![], shapes: vec![], pics: vec![], size, global: HashMap::new(), memo: HashMap::new(), chans: 0 }; for (n, v) in [("width", size.0 as f32), ("height", size.1 as f32), ("time", time)] { let c = l.g.c(v); l.memo.insert(n.into(), V::N(c)); } let y = l.g.yes(true); l.memo.insert("true".into(), V::N(y)); let y = l.g.yes(false); l.memo.insert("false".into(), V::N(y)); for p in PRIMS { l.memo.insert(p.into(), V::B(p)); } l }
+    pub fn new(size: (usize, usize), time: f32) -> Lang { let mut l = Lang { g: G::default(), traces: vec![], shapes: vec![], pics: vec![], size, global: HashMap::default(), memo: HashMap::default(), chans: 0 }; for (n, v) in [("width", size.0 as f32), ("height", size.1 as f32), ("time", time)] { let c = l.g.c(v); l.memo.insert(n.into(), V::N(c)); } let y = l.g.yes(true); l.memo.insert("true".into(), V::N(y)); let y = l.g.yes(false); l.memo.insert("false".into(), V::N(y)); for p in PRIMS { l.memo.insert(p.into(), V::B(p)); } l }
     pub fn load(&mut self, file: &str, src: &str) -> R<()> { let tag = |e: String| format!("{file}, {e}"); let mut p = Pr { t: lex(src).map_err(tag)?, i: 0 }; if file == "lib.zs" { for k in &mut p.t { k.line += 1_000_000 } }
         while p.i < p.t.len() { let k = p.t[p.i].clone(); if !k.top { return Err(tag(format!("line {}: a definition must start at the left edge", k.line))) } let n = p.id().map_err(tag)?; p.want("=").map_err(tag)?; let e = p.expr().map_err(tag)?; if let Some(q) = p.t.get(p.i) { if !q.top { return Err(tag(format!("line {}: didn't expect this here", q.line))) } } if self.memo.contains_key(&n) { return Err(tag(format!("line {}: `{n}` already means something, pick another name", k.line))) } self.global.insert(n, Rc::new(e)); } Ok(()) }
     fn global(&mut self, n: &str, ln: usize) -> R<V> { if let Some(v) = self.memo.get(n) { return Ok(v.clone()) } let e = self.global.get(n).cloned().ok_or(format!("line {ln}: nothing is called `{n}`"))?; let v = self.ev(&e, &None)?; self.memo.insert(n.into(), v.clone()); Ok(v) }
@@ -114,7 +115,7 @@ impl Lang {
             V::Pic(k) => { let p = match a.first() { Some((_, V::L(l))) if l.len() == 2 => [self.num(&l[0], ln)?, self.num(&l[1], ln)?], _ => return Err(format!("line {ln}: read a picture with a position, as in picture([x, y])")) };
                 let (s, base) = (self.pics[*k].shrink, self.pics[*k].base); let (w, h) = (self.size.0.div_ceil(s), self.size.1.div_ceil(s)); let g = &mut self.g;
                 let mut ix = |v: Id, n: usize| { let k = g.c(1.0 / s as f32); let v = g.mul(v, k); let v = g.op(Floor(v)); let z = g.c(0.0); let v = g.op(Max(v, z)); let m = g.c((n - 1) as f32); g.op(Min(v, m)) }; let (x, y) = (ix(p[0], w), ix(p[1], h)); let k_ = g.c(w as f32); let y = g.mul(y, k_); let i = g.add(y, x);
-                let keys = self.pics[*k].keys.clone(); let mut vals = HashMap::new(); for (n, c) in &keys { vals.insert(n.clone(), self.g.op(Read((base + c) as u16, i))); } Ok(rebuild("", &keys, &vals)) }
+                let keys = self.pics[*k].keys.clone(); let mut vals = HashMap::default(); for (n, c) in &keys { vals.insert(n.clone(), self.g.op(Read((base + c) as u16, i))); } Ok(rebuild("", &keys, &vals)) }
             V::B(n) => { let v: Vec<V> = a.into_iter().map(|x| x.1).collect(); let need = |k: usize| if v.len() < k { Err(format!("line {ln}: `{n}` needs {k} inputs")) } else { Ok(()) }; need(1)?;
                 match *n {
                     "abs" => self.each(&v[0], ln, Abs), "sqrt" => self.each(&v[0], ln, Sqrt), "floor" => self.each(&v[0], ln, Floor), "round" => self.each(&v[0], ln, Round),

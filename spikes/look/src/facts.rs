@@ -1,6 +1,6 @@
 //! What can be proven about a formula: the range of its values and how steep it can get.
+use crate::store::HashMap;
 use crate::{graph::{Op::*, *}, store::numbers};
-use std::collections::HashMap;
 pub type I = (f32, f32);
 fn mul(a: I, b: I) -> I { let v = [a.0 * b.0, a.0 * b.1, a.1 * b.0, a.1 * b.1].map(|x| if x.is_nan() { 0.0 } else { x }); (v.iter().copied().fold(f32::MAX, f32::min), v.iter().copied().fold(f32::MIN, f32::max)) }
 pub fn range(g: &G, ord: &[Id], dom: [I; 3], cap: &HashMap<Id, f32>, v: &mut Vec<I>) {
@@ -22,7 +22,7 @@ pub fn range(g: &G, ord: &[Id], dom: [I; 3], cap: &HashMap<Id, f32>, v: &mut Vec
         v[i as usize] = r }
 }
 /// Range of every node within `dom` of the origin.
-pub fn ranges(g: &G, ord: &[Id], dom: f32) -> Vec<I> { let mut v = vec![]; range(g, ord, [(-dom, dom); 3], &HashMap::new(), &mut v); v }
+pub fn ranges(g: &G, ord: &[Id], dom: f32) -> Vec<I> { let mut v = vec![]; range(g, ord, [(-dom, dom); 3], &HashMap::default(), &mut v); v }
 /// Most that each node can change per unit of movement.
 fn moves(g: &G, ord: &[Id], v: &[I], zero: &[Id]) -> Vec<([f32; 3], f32)> {
         let mut d = vec![([0f32; 3], 0f32); g.ops.len()]; let n = |a: [f32; 3]| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
@@ -57,7 +57,7 @@ fn steep_(g: &G, root: Id, dom: f32) -> (f32, [f32; 3]) {
     let sw: Vec<(Id, Id)> = ord.iter().filter_map(|&i| if let Min(a, b) = g.ops[i as usize] { (Some(b) == z).then_some((i, a)) } else { None }).take(4).collect();
     let mut worst = (0f32, [0f32; 3]); let mut v = vec![];
     for case in 0..1 << sw.len() {
-        let (mut cap, mut zero) = (HashMap::new(), vec![]);
+        let (mut cap, mut zero) = (HashMap::default(), vec![]);
         for (k, &(m, a)) in sw.iter().enumerate() { if case >> k & 1 == 0 { zero.push(m) } else { let mut st = vec![a]; while let Some(i) = st.pop() { cap.insert(i, 0.0); if let Max(p, q) = g.ops[i as usize] { st.push(p); st.push(q) } } } }
         range(g, &ord, [(-dom, dom); 3], &cap, &mut v);
         let d = moves(g, &ord, &v, &zero);
@@ -96,7 +96,7 @@ fn bend_(g: &G, root: Id, dom: f32) -> f32 {
 /// None if the formula never reaches zero at all.
 pub fn bounds(g: &G, root: Id, dom: f32, tol: f32) -> Option<[I; 3]> { let v = numbers(name(g, root, dom, tol, 4), || bounds_(g, root, dom, tol).map_or(vec![], |b| b.iter().flat_map(|b| [b.0, b.1]).collect())); (v.len() == 6).then(|| [(v[0], v[1]), (v[2], v[3]), (v[4], v[5])]) }
 fn bounds_(g: &G, root: Id, dom: f32, tol: f32) -> Option<[I; 3]> {
-    let ord = g.order(&[root], true); let (none, mut v) = (HashMap::new(), vec![]); let mut b = [(-dom, dom); 3];
+    let ord = g.order(&[root], true); let (none, mut v) = (HashMap::default(), vec![]); let mut b = [(-dom, dom); 3];
     fn empty(g: &G, root: Id, ord: &[Id], d: [I; 3], left: &mut i32, none: &HashMap<Id, f32>, v: &mut Vec<I>) -> bool {
         *left -= 1; range(g, ord, d, none, v); if v[root as usize].0 > 0.0 { return true } if *left < 0 { return false }
         let k = (0..3).max_by(|&a, &b| (d[a].1 - d[a].0).total_cmp(&(d[b].1 - d[b].0))).unwrap(); let m = (d[k].0 + d[k].1) * 0.5;
