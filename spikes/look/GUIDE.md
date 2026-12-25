@@ -206,7 +206,7 @@ Most scenes start from an idea or a description, not a picture. Before the first
 
 ### Matching a picture (only when you have one)
 
-Start with `--ref picture.webp --out folder` instead of `--shape`.
+Start with `--ref picture.webp --out folder` instead of `--shape`. To let go of the picture later and carry on freely, give `--shape` again.
 
 - **Right place, right size?** Every try then shows three pictures: the reference, ours, and both outlines on top of each other. Read all three. `furthest off` names the areas to `--zoom`. The average difference can't judge small things, so trust your eyes there.
 - **The camera:** don't guess it. `--fit 640,700=1.2,0.3,0.8 ...` takes at least 4 reference pixels, each with the point of your model that belongs there, and prints the camera. Wheels' middles, roof corners and lamps are good points. If one point stays far off, move that part. A bigger zoom number makes things bigger.

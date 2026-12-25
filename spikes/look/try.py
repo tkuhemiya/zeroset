@@ -26,6 +26,7 @@ here = os.path.dirname(os.path.abspath(__file__)); a = argparse.ArgumentParser(d
 a.add_argument('scene'); a.add_argument('--ref'); a.add_argument('--out'); a.add_argument('--edit', action='store_true'); a.add_argument('--undo', action='store_true'); a.add_argument('--list', nargs='*'); a.add_argument('--at', nargs='+')
 a.add_argument('--picture', default='picture'); a.add_argument('--zoom'); a.add_argument('--views', nargs='+'); a.add_argument('--pick', nargs='+', default=[]); a.add_argument('--height', type=int, default=750); a.add_argument('--note', default=''); a.add_argument('--times', nargs='+'); a.add_argument('--shape'); a.add_argument('--overlay', action='store_true', help=argparse.SUPPRESS); a.add_argument('--fit', nargs='+')
 o = a.parse_args(); mind = os.path.join(here, 'target/try.json'); kept = json.load(open(mind)) if os.path.exists(mind) else {}; mine = kept.setdefault(os.path.abspath(o.scene), {})
+if o.shape and not o.ref: mine.pop('ref', None)  # back to a design of your own
 for k in ('ref', 'out', 'shape'):
     if getattr(o, k): mine[k] = getattr(o, k) if k == 'shape' else os.path.abspath(getattr(o, k))
     setattr(o, k, mine.get(k))
