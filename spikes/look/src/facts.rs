@@ -1,7 +1,7 @@
 //! What can be proven about a formula: the range of its values and how steep it can get.
 use crate::graph::{Op::*, *};
 use std::collections::HashMap;
-type I = (f32, f32);
+pub type I = (f32, f32);
 fn mul(a: I, b: I) -> I { let v = [a.0 * b.0, a.0 * b.1, a.1 * b.0, a.1 * b.1].map(|x| if x.is_nan() { 0.0 } else { x }); (v.iter().copied().fold(f32::MAX, f32::min), v.iter().copied().fold(f32::MIN, f32::max)) }
 fn range(g: &G, ord: &[Id], dom: [I; 3], cap: &HashMap<Id, f32>, v: &mut Vec<I>) {
     v.clear(); v.resize(g.ops.len(), (0.0, 0.0));
@@ -21,18 +21,12 @@ fn range(g: &G, ord: &[Id], dom: [I; 3], cap: &HashMap<Id, f32>, v: &mut Vec<I>)
         if let Some(&c) = cap.get(&i) { r.1 = r.1.min(c); r.0 = r.0.min(c) }
         v[i as usize] = r }
 }
-/// Proven limits on how much the value changes per unit of movement within `dom` of the origin:
-/// in any direction, and along each axis.
-pub fn steep(g: &G, root: Id, dom: f32) -> (f32, [f32; 3]) {
-    let ord = g.order(&[root], true); let z = g.ops.iter().position(|o| *o == C(0)).map(|i| i as Id);
-    let sw: Vec<(Id, Id)> = ord.iter().filter_map(|&i| if let Min(a, b) = g.ops[i as usize] { (Some(b) == z).then_some((i, a)) } else { None }).take(4).collect();
-    let mut worst = (0f32, [0f32; 3]); let mut v = vec![];
-    for case in 0..1 << sw.len() {
-        let (mut cap, mut zero) = (HashMap::new(), vec![]);
-        for (k, &(m, a)) in sw.iter().enumerate() { if case >> k & 1 == 0 { zero.push(m) } else { let mut st = vec![a]; while let Some(i) = st.pop() { cap.insert(i, 0.0); if let Max(p, q) = g.ops[i as usize] { st.push(p); st.push(q) } } } }
-        range(g, &ord, [(-dom, dom); 3], &cap, &mut v);
+/// Range of every node within `dom` of the origin.
+pub fn ranges(g: &G, ord: &[Id], dom: f32) -> Vec<I> { let mut v = vec![]; range(g, ord, [(-dom, dom); 3], &HashMap::new(), &mut v); v }
+/// Most that each node can change per unit of movement.
+fn moves(g: &G, ord: &[Id], v: &[I], zero: &[Id]) -> Vec<([f32; 3], f32)> {
         let mut d = vec![([0f32; 3], 0f32); g.ops.len()]; let n = |a: [f32; 3]| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
-        for &i in &ord { let (x, r) = (|a: Id| d[a as usize], |a: Id| v[a as usize]); let mag = |a: Id| r(a).0.abs().max(r(a).1.abs());
+        for &i in ord { let (x, r) = (|a: Id| d[a as usize], |a: Id| v[a as usize]); let mag = |a: Id| r(a).0.abs().max(r(a).1.abs());
             let mix = |a: Id, ka: f32, b: Id, kb: f32| { let f = |p: f32, q: f32| if q == 0.0 || p == 0.0 { 0.0 } else { p * q }; let e: [f32; 3] = std::array::from_fn(|j| f(x(a).0[j], ka) + f(x(b).0[j], kb)); (e, n(e).min(f(x(a).1, ka) + f(x(b).1, kb))) };
             let max = |a: Id, b: Id| { let e: [f32; 3] = std::array::from_fn(|j| x(a).0[j].max(x(b).0[j])); (e, x(a).1.max(x(b).1)) };
             // a vector's length moves no faster than the vector does
@@ -52,9 +46,39 @@ pub fn steep(g: &G, root: Id, dom: f32) -> (f32, [f32; 3]) {
                     while let Some(i) = st.pop() { match g.ops[i as usize] { Add(p, q) => { st.push(p); st.push(q) } Mul(p, q) if p == q => u.push(p), _ => ok = false } }
                     if ok { vector(&u) } else { let k = 0.5 / r(a).0.max(0.0).sqrt(); (x(a).0.map(|q| q * k), x(a).1 * k) } } };
         }
+        d
+}
+/// Proven limits on how much the value changes per unit of movement within `dom` of the origin:
+/// in any direction, and along each axis.
+pub fn steep(g: &G, root: Id, dom: f32) -> (f32, [f32; 3]) {
+    let ord = g.order(&[root], true); let z = g.ops.iter().position(|o| *o == C(0)).map(|i| i as Id);
+    let sw: Vec<(Id, Id)> = ord.iter().filter_map(|&i| if let Min(a, b) = g.ops[i as usize] { (Some(b) == z).then_some((i, a)) } else { None }).take(4).collect();
+    let mut worst = (0f32, [0f32; 3]); let mut v = vec![];
+    for case in 0..1 << sw.len() {
+        let (mut cap, mut zero) = (HashMap::new(), vec![]);
+        for (k, &(m, a)) in sw.iter().enumerate() { if case >> k & 1 == 0 { zero.push(m) } else { let mut st = vec![a]; while let Some(i) = st.pop() { cap.insert(i, 0.0); if let Max(p, q) = g.ops[i as usize] { st.push(p); st.push(q) } } } }
+        range(g, &ord, [(-dom, dom); 3], &cap, &mut v);
+        let d = moves(g, &ord, &v, &zero);
         let r = d[root as usize]; worst.0 = worst.0.max(r.1); for k in 0..3 { worst.1[k] = worst.1[k].max(r.0[k]) }
     }
     worst
+}
+
+/// Proven limits on the second derivative along any straight line, lowest and highest. Bulging outward costs nothing:
+/// only the lowest one matters for "how soon could this reach zero", and it is 0 for a ball and for a plane.
+pub fn bend(g: &G, root: Id, dom: f32) -> f32 {
+    let ord = g.order(&[root], true); let v = ranges(g, &ord, dom); let d = moves(g, &ord, &v, &[]); let inf = f32::INFINITY; let mut b = vec![(-inf, inf); g.ops.len()];
+    let add = |p: I, q: I| (p.0 + q.0, p.1 + q.1); let most = |p: I| p.0.abs().max(p.1.abs()); let times = |p: f32, q: f32| if p == 0.0 || q == 0.0 { 0.0 } else { p * q };
+    for &i in &ord { let (x, r) = (|a: Id| b[a as usize], |a: Id| v[a as usize]); let len = |u: &[Id]| u.iter().map(|&q| most(x(q)).powi(2)).sum::<f32>().sqrt();
+        // what doesn't move at all, like a grid cell's own numbers, doesn't bend either
+        let still = !matches!(g.ops[i as usize], Var(_) | Hit(..) | Read(..)) && d[i as usize].1 == 0.0;
+        b[i as usize] = match g.ops[i as usize] { _ if still => (0.0, 0.0), Var(_) | C(_) | Round(_) | Floor(_) => (0.0, 0.0), Add(p, q) => add(x(p), x(q)), Sub(p, q) => add(x(p), (-x(q).1, -x(q).0)),
+            Mul(p, q) => { let s = add(mul(x(p), r(q)), mul(r(p), x(q))); let m = 2.0 * times(d[p as usize].1, d[q as usize].1); if p == q { add(s, (0.0, m)) } else { add(s, (-m, m)) } }
+            Max(p, q) if r(p).0 >= r(q).1 => x(p), Max(p, q) if r(q).0 >= r(p).1 => x(q), Max(p, q) => (x(p).0.min(x(q).0), inf), Min(p, q) => (-inf, x(p).1.max(x(q).1)), Abs(p) => (x(p).0.min(-x(p).1), inf),
+            Sqrt(p) => { let (mut st, mut u, mut ok) = (vec![p], vec![], true); while let Some(i) = st.pop() { match g.ops[i as usize] { Add(p, q) => { st.push(p); st.push(q) } Mul(p, q) if p == q => u.push(p), _ => ok = false } } if ok { let u: Vec<f32> = u.iter().map(|&q| if r(q).0 >= 0.0 { (-x(q).0).max(0.0) } else { most(x(q)) }).collect(); (-u.iter().map(|q| q * q).sum::<f32>().sqrt(), inf) } else { (-inf, inf) } }
+            Known(k, p) => { let t = &g.facts[k as usize]; if t.bend.is_infinite() { x(p) } else { let m = times(t.steep, len(&t.inputs)) + t.bend * t.inputs.iter().map(|&q| d[q as usize].1.powi(2)).sum::<f32>(); (x(p).0.max(-m), x(p).1.min(m)) } }
+            _ => (-inf, inf) } }
+    (-b[root as usize].0).max(0.0)
 }
 
 /// Smallest box, to about `tol`, that can hold the solid part. Sides it can't close stay at `dom`.

@@ -110,7 +110,7 @@ impl Lang {
                 self.ev(&c.body, &env) }
             V::Pick(c, x, y) => { let (p, q) = (self.call(x, a.clone(), ln)?, self.call(y, a, ln)?); self.pick(*c, &p, &q, ln) }
             V::Fact(f, m) => { let mut ins = vec![]; for (_, v) in &a { Self::flat(v, "", &mut ins) } let r = self.call(f, a, ln)?; let r = self.num(&r, ln)?; let get = |l: &Lang, k: &str, d: f32| m.get(k).and_then(|v| if let V::N(i) = v { l.g.val(*i) } else { None }).unwrap_or(d);
-                let t = Fact { inputs: ins.iter().map(|x| x.1).collect(), low: get(self, "low", f32::NEG_INFINITY), high: get(self, "high", f32::INFINITY), steep: get(self, "steep", f32::INFINITY), average: m.contains_key("average") }; Ok(V::N(self.g.know(t, r))) }
+                let t = Fact { inputs: ins.iter().map(|x| x.1).collect(), low: get(self, "low", f32::NEG_INFINITY), high: get(self, "high", f32::INFINITY), steep: get(self, "steep", f32::INFINITY), bend: get(self, "bend", f32::INFINITY), average: m.contains_key("average") }; Ok(V::N(self.g.know(t, r))) }
             V::Pic(k) => { let p = match a.first() { Some((_, V::L(l))) if l.len() == 2 => [self.num(&l[0], ln)?, self.num(&l[1], ln)?], _ => return Err(format!("line {ln}: read a picture with a position, as in picture([x, y])")) };
                 let (s, base) = (self.pics[*k].shrink, self.pics[*k].base); let (w, h) = (self.size.0.div_ceil(s), self.size.1.div_ceil(s)); let g = &mut self.g;
                 let mut ix = |v: Id, n: usize| { let k = g.c(1.0 / s as f32); let v = g.mul(v, k); let v = g.op(Floor(v)); let z = g.c(0.0); let v = g.op(Max(v, z)); let m = g.c((n - 1) as f32); g.op(Min(v, m)) }; let (x, y) = (ix(p[0], w), ix(p[1], h)); let k_ = g.c(w as f32); let y = g.mul(y, k_); let i = g.add(y, x);

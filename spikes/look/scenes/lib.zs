@@ -13,12 +13,12 @@ cross = (a, b) => a.yzx * b.zxy - a.zxy * b.yzx
 reflect = (d, n) => d - n * (2 * dot(d, n))
 # e to the x, for x at or below zero
 decay = x => max(1 + x / 256, 0)^256
-# sine from plain arithmetic, with two facts the compiler can use
+# sine from plain arithmetic, with facts the compiler can use: its range, its slope, and how fast its slope changes
 sin = known(x =>
   let t = x / (2 * pi)
   let f = t - round(t)
   let y = f * (8 - 16 * abs(f))
-  y + 0.225 * (y * abs(y) - y), { low: -1.01, high: 1.01, steep: 1.02 })
+  y + 0.225 * (y * abs(y) - y), { low: -1.01, high: 1.01, steep: 1.02, bend: 1 })
 cos = x => sin(x + pi / 2)
 turn = (a, u) => let c = cos(a) let s = sin(a) [c * u.x - s * u.y, s * u.x + c * u.y]
 
@@ -39,9 +39,9 @@ tilt = angle => shape => p => let q = turn(angle, p.xy) shape([q.x, q.y, p.z])
 # copies on a grid. `shape` also gets the number of its cell and must stay `gap` clear of the cell's edge
 repeat = (every, gap) => shape => p =>
   let t = p.xz / every let cell = round(t) let q = (t - cell) * every
-  let wall = every / 2 - max(abs(q.x), abs(q.y))
+  let edge = every / 2 + gap
   let s = shape([q.x, p.y, q.y], cell)
-  { ...s, d: min(s.d, wall + gap) }
+  { ...s, d: min(s.d, min(min(edge - q.x, edge + q.x), min(edge - q.y, edge + q.y))) }
 
 # ---- distances
 # work on a costly shape only near a cheap one that surrounds it

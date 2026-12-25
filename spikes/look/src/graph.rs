@@ -15,7 +15,7 @@ pub enum Op {
 }
 use Op::*;
 #[derive(Clone, PartialEq, Debug)]
-pub struct Fact { pub inputs: Vec<Id>, pub low: f32, pub high: f32, pub steep: f32, pub average: bool }
+pub struct Fact { pub inputs: Vec<Id>, pub low: f32, pub high: f32, pub steep: f32, pub bend: f32, pub average: bool }
 #[derive(Default, Clone)]
 pub struct G { pub ops: Vec<Op>, seen: HashMap<Op, Id>, pub facts: Vec<Fact> }
 pub const YES: u32 = u32::MAX;
