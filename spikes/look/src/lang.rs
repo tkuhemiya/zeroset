@@ -64,13 +64,22 @@ pub struct Trace { pub shape: usize, pub from: [Id; 3], pub dir: [Id; 3], pub fa
 /// A shape some ray looks for, written in terms of P.
 pub struct Shape { pub root: Id }
 pub struct Stored { pub shrink: usize, pub smooth: usize, pub base: usize, pub roots: Vec<Id>, pub keys: Vec<(String, usize)> }
-pub struct Lang { pub g: G, pub traces: Vec<Trace>, pub shapes: Vec<Shape>, pub pics: Vec<Stored>, pub size: (usize, usize), global: HashMap<String, Rc<E>>, memo: HashMap<String, V>, chans: usize }
+pub struct Lang { pub g: G, pub traces: Vec<Trace>, pub shapes: Vec<Shape>, pub pics: Vec<Stored>, pub size: (usize, usize), global: HashMap<String, Rc<E>>, memo: HashMap<String, V>, scene: Vec<String>, chans: usize }
 const PRIMS: [&str; 16] = ["abs", "sqrt", "floor", "round", "min", "max", "sum", "count", "fold", "slope", "trace", "store", "known", "raw", "list", "print"];
 
 impl Lang {
-    pub fn new(size: (usize, usize), time: f32) -> Lang { let mut l = Lang { g: G::default(), traces: vec![], shapes: vec![], pics: vec![], size, global: HashMap::default(), memo: HashMap::default(), chans: 0 }; for (n, v) in [("width", size.0 as f32), ("height", size.1 as f32), ("time", time)] { let c = l.g.c(v); l.memo.insert(n.into(), V::N(c)); } let y = l.g.yes(true); l.memo.insert("true".into(), V::N(y)); let y = l.g.yes(false); l.memo.insert("false".into(), V::N(y)); for p in PRIMS { l.memo.insert(p.into(), V::B(p)); } l }
+    pub fn new(size: (usize, usize), time: f32) -> Lang { let mut l = Lang { g: G::default(), traces: vec![], shapes: vec![], pics: vec![], size, global: HashMap::default(), memo: HashMap::default(), scene: vec![], chans: 0 }; for (n, v) in [("width", size.0 as f32), ("height", size.1 as f32), ("time", time)] { let c = l.g.c(v); l.memo.insert(n.into(), V::N(c)); } let y = l.g.yes(true); l.memo.insert("true".into(), V::N(y)); let y = l.g.yes(false); l.memo.insert("false".into(), V::N(y)); for p in PRIMS { l.memo.insert(p.into(), V::B(p)); } l }
     pub fn load(&mut self, file: &str, src: &str) -> R<()> { let tag = |e: String| format!("{file}, {e}"); let mut p = Pr { t: lex(src).map_err(tag)?, i: 0 }; if file == "lib.zs" { for k in &mut p.t { k.line += 1_000_000 } }
-        while p.i < p.t.len() { let k = p.t[p.i].clone(); if !k.top { return Err(tag(format!("line {}: a definition must start at the left edge", k.line))) } let n = p.id().map_err(tag)?; p.want("=").map_err(tag)?; let e = p.expr().map_err(tag)?; if let Some(q) = p.t.get(p.i) { if !q.top { return Err(tag(format!("line {}: didn't expect this here", q.line))) } } if self.memo.contains_key(&n) { return Err(tag(format!("line {}: `{n}` already means something, pick another name", k.line))) } self.global.insert(n, Rc::new(e)); } Ok(()) }
+        let mut wrong = vec![]; while p.i < p.t.len() { let from = p.i; if let Err(e) = self.define(&mut p, file != "lib.zs") { wrong.push(tag(e)); p.i = p.i.max(from + 1); while p.i < p.t.len() && !p.t[p.i].top { p.i += 1 } } }
+        if wrong.is_empty() { Ok(()) } else { Err(wrong.join("\n")) } }
+    fn define(&mut self, p: &mut Pr, scene: bool) -> R<()> { let k = p.t[p.i].clone(); if !k.top { return Err(format!("line {}: a definition must start at the left edge", k.line)) } let n = p.id()?; p.want("=")?; let e = p.expr()?; if let Some(q) = p.t.get(p.i) { if !q.top { return Err(format!("line {}: didn't expect this here", q.line)) } }
+        if self.memo.contains_key(&n) { return Err(format!("line {}: `{n}` already means something, pick another name", k.line)) } if scene { if self.scene.contains(&n) { return Err(format!("line {}: `{n}` is defined twice", k.line)) } self.scene.push(n.clone()) } self.global.insert(n, Rc::new(e)); Ok(()) }
+    /// Names that mean nothing, in every definition of the scene, used or not.
+    fn unknown(&self, e: &E, own: &mut Vec<String>, out: &mut Vec<String>) { let had = own.len(); match e {
+        E::Num(_) => {} E::Var(n, ln) => if !own.contains(n) && !self.memo.contains_key(n) && !self.global.contains_key(n) { let m = format!("line {ln}: nothing is called `{n}`"); if !out.contains(&m) { out.push(m) } }
+        E::Lam(p, b) => { for (n, d) in p.iter() { if let Some(d) = d { self.unknown(d, own, out) } own.push(n.clone()) } self.unknown(b, own, out) } E::Let(n, v, b) => { self.unknown(v, own, out); own.push(n.clone()); self.unknown(b, own, out) }
+        E::Call(f, a, _) => { self.unknown(f, own, out); for x in a { self.unknown(&x.1, own, out) } } E::Field(a, ..) | E::Un(_, a, _) => self.unknown(a, own, out), E::List(v) => for x in v { self.unknown(x, own, out) }, E::Rec(v) => for x in v { self.unknown(&x.1, own, out) },
+        E::If(a, b, c) => for x in [a, b, c] { self.unknown(x, own, out) }, E::Bin(_, a, b, _) => for x in [a, b] { self.unknown(x, own, out) } } own.truncate(had) }
     fn global(&mut self, n: &str, ln: usize) -> R<V> { if let Some(v) = self.memo.get(n) { return Ok(v.clone()) } let e = self.global.get(n).cloned().ok_or(format!("line {ln}: nothing is called `{n}`"))?; let v = self.ev(&e, &None)?; self.memo.insert(n.into(), v.clone()); Ok(v) }
     fn num(&self, v: &V, ln: usize) -> R<Id> { if let V::N(i) = v { Ok(*i) } else { Err(format!("line {ln}: expected a number, got {}", kind(v))) } }
     fn vec3(&self, v: &V, ln: usize) -> R<[Id; 3]> { if let V::L(l) = v { if l.len() == 3 { return Ok([self.num(&l[0], ln)?, self.num(&l[1], ln)?, self.num(&l[2], ln)?]) } } Err(format!("line {ln}: expected three numbers, got {}", kind(v))) }
@@ -121,8 +130,8 @@ impl Lang {
                     "abs" => self.each(&v[0], ln, Abs), "sqrt" => self.each(&v[0], ln, Sqrt), "floor" => self.each(&v[0], ln, Floor), "round" => self.each(&v[0], ln, Round),
                     "min" | "max" => { let lo = *n == "min"; let items = if v.len() == 1 { if let V::L(l) = &v[0] { l.to_vec() } else { v } } else { v }; let mut r = items[0].clone(); for x in &items[1..] { r = self.zip(&r, x, ln, &mut |g, p, q| g.op(if lo { Min(p, q) } else { Max(p, q) }))? } Ok(r) }
                     "sum" => { let V::L(l) = &v[0] else { return Err(format!("line {ln}: `sum` needs a list")) }; let mut r = l[0].clone(); for x in &l[1..] { r = self.zip(&r, x, ln, &mut |g, p, q| g.op(Add(p, q)))? } Ok(r) }
-                    // fold(count, start, (so_far, i) => ...): the only loop, and its length is known in advance
-                    "fold" => { need(3)?; let n = self.num(&v[0], ln)?; let n = self.g.val(n).ok_or(format!("line {ln}: a loop's length must be known in advance"))? as usize; if n > 256 { return Err(format!("line {ln}: {n} rounds is over the limit of 256")) } let mut r = v[1].clone(); for i in 0..n { let i = V::N(self.g.c(i as f32)); r = self.call(&v[2], vec![(None, r), (None, i)], ln)? } Ok(r) }
+                    // fold(count, start, (so_far, i) => ...) or fold(list, start, (so_far, item) => ...): the only loop, and its length is known in advance
+                    "fold" => { need(3)?; if let V::L(l) = &v[0] { let mut r = v[1].clone(); for x in l.iter() { r = self.call(&v[2], vec![(None, r), (None, x.clone())], ln)? } return Ok(r) } let n = self.num(&v[0], ln)?; let n = self.g.val(n).ok_or(format!("line {ln}: a loop's length must be known in advance"))? as usize; if n > 256 { return Err(format!("line {ln}: {n} rounds is over the limit of 256")) } let mut r = v[1].clone(); for i in 0..n { let i = V::N(self.g.c(i as f32)); r = self.call(&v[2], vec![(None, r), (None, i)], ln)? } Ok(r) }
                     "known" => { need(2)?; let V::R(m) = &v[1] else { return Err(format!("line {ln}: `known` needs a record of facts")) }; Ok(V::Fact(Rc::new(v[0].clone()), m.clone())) }
                     "slope" => { need(2)?; let d = self.dist(&v[0], ln)?; let at = self.vec3(&v[1], ln)?; let s = self.g.slopes(d); Ok(Self::list(self.g.at(&s, at))) }
                     "trace" => { need(2)?; let d = self.dist(&v[0], ln)?; let shape = self.shapes.iter().position(|s| s.root == d).unwrap_or_else(|| { self.shapes.push(Shape { root: d }); self.shapes.len() - 1 });
@@ -137,7 +146,7 @@ impl Lang {
         }
     }
     /// Run the program: `picture` is stored as the last picture.
-    pub fn run(&mut self, name: &str) -> R<()> { let p = self.global(name, 0)?; self.call(&V::B("store"), vec![(None, p)], 0)?; Ok(()) }
+    pub fn run(&mut self, name: &str) -> R<()> { let mut lost = vec![]; for n in &self.scene { self.unknown(&self.global[n], &mut vec![], &mut lost) } if !lost.is_empty() { return Err(lost.join("\n")) } let p = self.global(name, 0)?; self.call(&V::B("store"), vec![(None, p)], 0)?; Ok(()) }
 }
 fn rebuild(pre: &str, keys: &[(String, usize)], vals: &HashMap<String, Id>) -> V {
     if let Some(&i) = vals.get(pre) { return V::N(i) }

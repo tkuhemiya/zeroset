@@ -95,6 +95,41 @@ sparse = (world, camera, light, shrink = 2, agree = 0.1, enough = 0.1, far = 160
     let found = a.w + b.w + c.w + d.w
     if found > enough and max(high - low) < agree then (a.v * a.w + b.v * b.w + c.v * c.w + d.v * d.w) / max(found, 0.0001) else light(at)
 
+# ---- flat painting: a shape is a point to a distance, below zero inside. Points are in the pixels of a picture `page` high
+page = 1500
+painted = under => xy => under((xy + 0.5) * (page / height))
+# how much of a pixel a shape covers
+cover = d => clamp(0.5 - d * height / page)
+disc = (at, r) => q => length(q - at) - r
+oval = (at, size, angle = 0) => q => let p = turn(-angle, q - at) let a = length(p / size) a * (a - 1) / max(length(p / (size * size)), 0.000001)
+to_line = (q, a, b) => let u = b - a length(q - a - u * clamp(dot(q - a, u) / max(dot(u, u), 0.000001)))
+line = (a, b, r) => q => to_line(q, a, b) - r
+# through all the points, one after another
+path = (points, r) => q => fold(points, { d: 99999, last: fold(points, { p: [0, 0], first: 1 }, (s, p) => { p: if s.first > 0.5 then p else s.p, first: 0 }).p }, (s, p) => { d: min(s.d, to_line(q, s.last, p)), last: p }).d - r
+# any outline, dents too, its corners in order. A negative `grow` shrinks it, a positive one also rounds it
+polygon = (points, grow = 0) => q =>
+  let s = fold(points, { d: 99999, side: 1, last: fold(points, [0, 0], (s, p) => p) }, (s, p) =>
+    let a = p - q let b = s.last - q
+    let left = (b.x - a.x) * a.y - (b.y - a.y) * a.x
+    let up = a.y <= 0 and b.y > 0 and left < 0
+    let down = a.y > 0 and b.y <= 0 and left > 0
+    { d: min(s.d, to_line(q, s.last, p)), side: if up or down then -s.side else s.side, last: p })
+  s.d * s.side - grow
+any = shapes => q => fold(shapes, 99999, (d, shape) => min(d, shape(q)))
+without = b => a => q => max(a(q), -b(q))
+rim = r => shape => q => abs(shape(q)) - r
+# draw a shape around [0, 0], then put it somewhere, turned and resized
+placed = (at, angle = 0, size = 1) => shape => q => shape(turn(-angle, q - at) / size) * size
+# edges that wander a little, as if cut or drawn by hand
+wobbly = (much, every = 30) => shape => q => shape(q + (([noise2(q / every), noise2(q / every + 40)]) - 0.5) * (2 * much))
+# colour over what is there. `amount` says how strong it is from place to place
+lay = (shape, color, amount = q => 1) => under => q => mix(under(q), color, cover(shape(q)) * amount(q))
+# the same with a colour that changes from place to place
+wash = (shape, color, amount = q => 1) => under => q => mix(under(q), color(q), cover(shape(q)) * amount(q))
+# paint texture, around 0: grain is dry paper, strokes run along `angle`
+grain = (size = 3) => q => layers(3, noise2)(q / size) - 0.44
+strokes = (long, wide, angle = 0) => q => layers(3, noise2)(turn(-angle, q) / [long, wide]) - 0.44
+
 # ---- pictures: a picture to a picture
 luma = c => dot(c, [0.3, 0.6, 0.1])
 # read between pixels

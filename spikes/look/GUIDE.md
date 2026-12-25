@@ -13,6 +13,7 @@ if a < b and not c then 1 else 0      always needs `else`. Both sides must have 
 { d: 1, color }   r.d   { ...r, d: 2 }    records
 p |> f(2)                             the same as f(2)(p). Lines may start with |>
 fold(8, 0, (so_far, i) => so_far + i) the only loop: i is 0 to 7. The count is fixed, at most 256
+fold(points, 0, (so_far, p) => so_far + p.x)   the same, over the items of a list
 ```
 
 - Built in: `+ - * / ^` (whole powers), `< > <= >=`, `and or not`, `abs sqrt floor round min max sum`, and `width height time`.
@@ -25,36 +26,31 @@ fold(8, 0, (so_far, i) => so_far + i) the only loop: i is 0 to 7. The count is f
 - **A line that starts with `-` continues the line above.** Use `;` or put it on the same line.
 - There is no `==`, `%`, `.5` (write `0.5`), `1e-3`, or `v[0]` (write `v.x`). `max(list)` and `min(list)` do work.
 - Names can't start with `_`. Redefining a library name such as `ring` or `move` also changes it inside the library, so pick your own names.
-- Without a definition that uses it, code is never checked. Errors only show for what `picture` reaches.
+- **`q => a |> f` pipes `a`, not the function.** To add layers to a background, give it a name first, or put brackets around it: `(q => a) |> lay(...)`.
+- Syntax errors and unknown names are all listed at once. Other errors show one at a time, and only for what `picture` uses.
 
 ## Flat painting
 
 A shape is a function from a point to a distance, below zero inside. Combine with `min` (either), `max` (both), `max(a, -b)` (a without b). Layers go from back to front.
 
 ```scene
-disc = (at, r) => q => length(q - at) - r
-line = (a, b, r) => q => let u = b - a let t = clamp(dot(q - a, u) / dot(u, u)) length(q - a - u * t) - r
-# corners of a bulging shape, clockwise on screen. Join several with `either` for shapes with dents
-edge = (a, b) => q => let u = normalize(b - a); (q.x - a.x) * u.y - (q.y - a.y) * u.x
-corners4 = (a, b, c, d) => q => max([edge(a, b)(q), edge(b, c)(q), edge(c, d)(q), edge(d, a)(q)])
-either = (a, b) => q => min(a(q), b(q))
-# the same shape somewhere else, turned and resized. Draw it around [0, 0]
-placed = (at, angle, size) => shape => q => shape(turn(-angle, q - at) / size) * size
-cover = d => clamp(0.5 - d * height / 1500)
-lay = (shape, color) => under => q => mix(under(q), color, cover(shape(q)))
-# a layer whose colour and strength change from place to place
-wash = (shape, color, amount) => under => q => mix(under(q), color(q), cover(shape(q)) * amount(q))
-
-paper = q => [0.1, 0.2, 0.5] + 0.1 * layers(4, noise2)(q / 40)
-house = corners4([-100, -60], [100, -60], [100, 60], [-100, 60])
-painting = paper
-  |> lay(house |> placed([600, 700], 0.3, 1.5), [0.8, 0.2, 0.2])
-  |> lay(either(disc([300, 300], 60), line([300, 300], [500, 400], 12)), [1, 0.9, 0.3])
-  |> wash(disc([800, 1100], 200), q => [0.3, 0.9, 0.4], q => smooth(900, 1300, q.y) * layers(3, noise2)(q / 30))
-picture = xy => painting((xy + 0.5) * (1500 / height))
+star = polygon([[0, -1], [0.2, -0.25], [0.95, -0.3], [0.35, 0.15], [0.6, 1], [0, 0.4], [-0.6, 1], [-0.35, 0.15], [-0.95, -0.3], [-0.2, -0.25]])
+boot = polygon([[-60, -100], [0, -110], [0, 20], [60, 20], [90, -30], [100, 60], [40, 110], [-40, 90]], 12)
+canvas = q => [0.1, 0.2, 0.5] + 0.15 * strokes(200, 12, 0.5)(q) + 0.1 * grain(2)(q)
+sunset = q => mix([1, 0.7, 0.3], [0.9, 0.5, 0.8], clamp((q.x - 850) / 200))
+picture = painted(canvas
+  |> lay(star |> placed([300, 300], 0.2, 120), [1, 0.9, 0.2])
+  |> lay(boot |> wobbly(4) |> placed([750, 400], 0.4), [0.95, 0.95, 0.9])
+  |> lay(oval([600, 800], [300, 60], 0.3) |> rim(4) |> wobbly(6), [0.4, 0.8, 1])
+  |> lay(path([[100, 1000], [300, 1100], [500, 1000], [900, 1300]], 8), [1, 0.5, 0.3])
+  |> wash(any([disc([900, 1000], 90), disc([1000, 1050], 60)]) |> without(disc([900, 1000], 40)), sunset, q => 0.7 + 0.6 * grain(6)(q)))
 ```
 
-The last line means every point is in the pixels of a picture 1500 high, whatever size is drawn.
+- **Shapes:** `disc(at, r)`, `oval(at, [half_width, half_height], angle)`, `line(a, b, r)`, `path(points, r)`, `polygon(points, grow)`. A polygon can have dents, and `grow` rounds its corners. Use many corners for a drawn outline.
+- **Changes:** `any([shapes])`, `without(shape)`, `rim(r)` for only the edge, `wobbly(much)` for a hand-drawn edge, `placed(at, angle, size)`.
+- **Layers:** `lay(shape, color, amount)` and `wash(shape, color_function, amount)`. `amount` is a function from a point to a strength, so it makes fades and dry-brush edges.
+- **Texture:** `grain(size)` and `strokes(long, wide, angle)` vary around 0. Add them to a colour or an `amount`.
+- `painted` sets the units: every point is in the pixels of a picture 1500 high (`page` in the library), whatever size is drawn.
 
 ## 3D
 
@@ -85,4 +81,4 @@ picture = painting |> (p => store(p, { smooth: 6 })) |> (p => xy => screen(p(xy)
 python3 try.py scenes/barn.zs --ref reference.webp --note "what I changed"
 ```
 
-It draws the scene beside the reference, prints an average difference, and names the areas that differ most. `--zoom left,top,right,bottom` looks closely at one area. `--pick x,y` prints a reference colour. `--picture name` draws another definition.
+It draws the scene beside the reference, prints an average difference, and names the areas that differ most. `--zoom left,top,right,bottom` looks closely at one area. The rulers on the edges are in reference pixels, so read positions off them. `--pick x,y x,y ...` prints reference colours. `--picture name` draws another definition.
