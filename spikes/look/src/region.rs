@@ -36,7 +36,7 @@ impl B {
 pub fn over(g: &G, roots: &[Id], dom: f32, walls: &[Id]) -> (G, Vec<[Id; 5]>) {
     let ord = g.order(roots, true); let v = crate::facts::ranges(g, &ord, dom); let pos = |i: Id| v[i as usize].0 >= 0.0;
     let mut o = G::default(); let zero = o.c(0.0); let no = o.yes(false); let mut b = B { o, zero, no };
-    let mut m = vec![R { lo: 0, hi: 0, dl: 0, dh: 0, jump: 0 }; g.ops.len()];
+    let mut m = vec![R { lo: 0, hi: 0, dl: 0, dh: 0, jump: 0 }; g.ops.len()]; let mut big = vec![(0f64, 0f64); g.ops.len()];
     for i in ord { let x = |a: Id| m[a as usize]; let val = |r: R| (r.lo, r.hi); let rate = |r: R| (r.dl, r.dh);
         let q = g.ops[i as usize]; let mut jump = b.no; for a in q.args().into_iter().flatten() { let j = x(a).jump; jump = b.or(jump, j) }
         let mk = |v: (Id, Id), d: (Id, Id), jump: Id| R { lo: v.0, hi: v.1, dl: d.0, dh: d.1, jump }; let flat = (b.zero, b.zero);
@@ -68,7 +68,16 @@ pub fn over(g: &G, roots: &[Id], dom: f32, walls: &[Id]) -> (G, Vec<[Id; 5]>) {
             And(p, q) => { let (a, c) = (x(p), x(q)); mk((b.o.op(And(a.lo, c.lo)), b.o.op(And(a.hi, c.hi))), flat, no) } Or(p, q) => { let (a, c) = (x(p), x(q)); mk((b.o.op(Or(a.lo, c.lo)), b.o.op(Or(a.hi, c.hi))), flat, no) } Not(p) => { let a = x(p); mk((b.o.op(Not(a.hi)), b.o.op(Not(a.lo))), flat, no) }
             Sel(c, p, q) => { let (c, a, e) = (x(c), x(p), x(q)); let mut pick = |f: fn(&mut B, Id, Id) -> Id, u: Id, w: Id| { let h = f(&mut b, u, w); let h = b.sel(c.hi, h, w); b.sel(c.lo, u, h) }; let v = (pick(B::min, a.lo, e.lo), pick(B::max, a.hi, e.hi)); let d = (pick(B::min, a.dl, e.dl), pick(B::max, a.dh, e.dh)); let j = pick(|b, _, _| b.o.yes(true), a.jump, e.jump); mk(v, d, j) }
             Hit(..) | Read(..) => unreachable!("shapes can't depend on rays or pictures"),
-        } }
+        };
+        // Bounds that grow past what a number can hold turn into "not a number" further on, and a later
+        // min or max then quietly drops that. Worked out here, once: only what could get there is held back.
+        let (a, d) = { let y = |a: Id| big[a as usize]; 
+            let least = |a: Id| { let (l, h) = v[a as usize]; if l <= 0.0 && h >= 0.0 { 1e-20 } else { l.abs().min(h.abs()) as f64 } };
+            match q { Var(_) => (dom as f64 * 2.0, 1.1), C(c) => (f32::from_bits(c).abs() as f64, 0.0), Add(p, q) | Sub(p, q) => (y(p).0 + y(q).0, y(p).1 + y(q).1), Mul(p, q) => (y(p).0 * y(q).0, y(p).0 * y(q).1 + y(q).0 * y(p).1),
+                Div(p, q) => { let k = 1.0 / least(q); (y(p).0 * k, (y(p).1 + y(p).0 * k * y(q).1) * k) } Sqrt(p) => (y(p).0.sqrt(), { let (mut st, mut u) = (vec![p], Some(0.0)); while let Some(i) = st.pop() { match g.ops[i as usize] { Add(p, q) => { st.push(p); st.push(q) } Mul(p, q) if p == q => u = u.map(|u| u + y(p).1 * y(p).1), _ => u = None } } u.map_or(y(p).1 * 5e8, f64::sqrt) }),
+                Min(p, q) | Max(p, q) => (y(p).0.max(y(q).0), y(p).1.max(y(q).1)), Abs(p) => y(p), Floor(p) | Round(p) => (y(p).0 + 1.0, 0.0), Sel(_, p, q) => (y(p).0.max(y(q).0), y(p).1.max(y(q).1)), Known(_, p) => y(p), _ => (0.0, 0.0) } };
+        let (a, d) = (if a.is_nan() { f64::INFINITY } else { a }, if d.is_nan() { f64::INFINITY } else { d }); let most = 1e18; let r = m[i as usize];
+        if a > most { let (l, h) = (b.o.c(-1e18), b.o.c(1e18)); m[i as usize].lo = b.max(r.lo, l); m[i as usize].hi = b.min(r.hi, h) } if d > most { let (l, h) = (b.o.c(-1e18), b.o.c(1e18)); m[i as usize].dl = b.max(r.dl, l); m[i as usize].dh = b.min(r.dh, h) } big[i as usize] = (a.min(most), d.min(most)); }
     let r = roots.iter().map(|&r| { let r = m[r as usize]; [r.lo, r.hi, r.dl, r.dh, r.jump] }).collect(); (b.o, r)
 }
 /// Roundings that can make the value jump: those not under a promise of steepness.

@@ -52,6 +52,23 @@ From the full record of two Haiku runs: 297 tool calls and 86 versions of the 3D
 - **Test a tool the way agents use it.** `| head -1` stopped `try.py` before it wrote its log, so tries went missing for a whole round.
 - **Every version of a run is a test case.** Replaying an agent's edits gives real, half-broken scenes to check new ideas on.
 
+With facts and editing built in (round three, a fresh Haiku on the same scene, one run, so a hint and not proof):
+
+- **It stopped writing its own tools.** 88 commands and no Python helpers, against 49 before. 64 edits took 37,000 characters, against 104,000 for 83 edits.
+- **It kept going.** All 80 tries, where the round before stopped at about 18 of 100.
+- **Facts found causes in one step:** lights buried in a rim, a pale roof from the moon's edge light, orange on walls from a window's spill.
+- **Facts can't say "reads as grass".** Grass took about six tries and geese about seven, judged from pictures alone. `--list` now says how far a thing stands out from what is around it, which covers part of this.
+
+## What glass taught the engine
+
+The first real glass scene drew 17% of its pixels wrong. Three faults, all fixed:
+
+- **Thin skins were stepped through.** Near a surface, the smallest step was longer than the distance that counts as a hit. A solid catches that, because its inside is negative. A skin has no inside.
+- **Bounds overflowed.** Five squarings in a row passed what a number can hold, turned into "not a number", and a later `min` hid it. What could overflow is now worked out ahead and held back.
+- **A sound bound can still be useless.** One stretch promised a slope no worse than 10^15, so rays crept and gave up. A stretch now never uses a looser slope than the whole part's. This also took the bottle from 7.5 s to 1.2 s.
+
+`spikes/look/check.py` compares every scene with its shortcut-free picture. A new kind of scene belongs in `scenes/checks/`.
+
 ## Worth going back to
 
 - [Lightspeed](https://people.csail.mit.edu/jrk/lightspeed/lightspeed_preprint.pdf): a compiler that splits work into saved and live parts. The closest to our approach.

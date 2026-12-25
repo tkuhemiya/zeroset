@@ -91,7 +91,7 @@ camera = (from, to, zoom = 1.6) => xy =>
 see = (world, far, shade, sky) => ray =>
   let h = trace(world, { ...ray, far })
   let n = normalize(slope(world, h.at))
-  let m = world(h.at).look({ p: h.at, n })
+  let m = world(h.at).look({ p: h.at, n, dir: ray.dir })
   if h.hit then { ...shade({ p: h.at, n: m.n, face: n, t: h.t, dir: ray.dir, m }), sky: 0 } else { color: sky(ray.dir), depth: far, n: [0, 0, 0], sky: 1 }
 # light in the air inside a cone that opens downwards from `tip`. `wide` is its radius one unit below the tip.
 # `thick` says how much light a point in it sends back: a number, or a list for colour. Added up at 24 points along the ray
@@ -162,6 +162,32 @@ wash = (shape, color, amount = q => 1) => under => q => mix(under(q), color(q), 
 # paint texture, around 0: grain is dry paper, strokes run along `angle`
 grain = (size = 3) => q => layers(3, noise2)(q / size) - 0.44
 strokes = (long, wide, angle = 0) => q => layers(3, noise2)(turn(-angle, q) / [long, wide]) - 0.44
+
+# ---- glass, liquid and studio light
+# a direction bent by going from one stuff into another: `ratio` is the old bend over the new. Turns back if it can't get out
+refract = (d, n, ratio) => let c = -dot(n, d) let k = 1 - ratio * ratio * (1 - c * c)
+  if k < 0 then reflect(d, n) else normalize(d * ratio + n * (ratio * c - sqrt(max(k, 0))))
+# what a ray sees through clear stuff. `skins(p)`: distance to the nearest boundary, never negative. `medium(p)`: the stuff
+# there, { bend, soak, glow }: how much it bends light (air 1, water 1.33, glass 1.5), colour lost per length, colour it gives.
+# `solids`: painted things in or around it, lit by `lit({ p, n, dir, m })`. `sky(dir)`: what is beyond
+through = (bounces, skins, medium, solids, lit, sky, far = 20) => ray =>
+  let all = p => min(skins(p), solids(p).d)
+  let hop = s =>
+    let h = trace(all, { from: s.from, dir: s.dir, far }) let raw_n = normalize(slope(all, h.at))
+    let n = if dot(raw_n, s.dir) > 0 then -raw_n else raw_n
+    let was = medium(h.at - s.dir * 0.006) let now = medium(h.at + s.dir * 0.006)
+    let kept = decay(-was.soak * h.t) let left = s.left * kept
+    let color = s.color + s.left * was.glow * (1 - kept)
+    let out = refract(s.dir, n, was.bend / now.bend)
+    if s.on < 0.5 then s
+    else if not h.hit then { from: s.from, dir: s.dir, left, color: s.color + s.left * sky(s.dir), on: 0 }
+    else if solids(h.at).d < skins(h.at) then { from: s.from, dir: s.dir, left, color: color + left * lit({ p: h.at, n: raw_n, dir: s.dir, m: solids(h.at).look({ p: h.at, n: raw_n, dir: s.dir }) }), on: 0 }
+    else { from: h.at + out * 0.008, dir: out, left, color, on: 1 }
+  let end = fold(bounces, { from: ray.from, dir: ray.dir, left: [1, 1, 1], color: [0, 0, 0], on: 1 }, (s, i) => hop(s))
+  end.color + end.left * end.on * sky(end.dir)
+# a soft square lamp far away, as a shiny surface sees it: 1 inside, 0 outside. `to` is where it hangs, `edge` how soft
+softbox = (d, to, wide, high, edge = 0.1) => let c = normalize(to) let r = normalize(cross(c, [0, 1, 0.01])) let u = cross(r, c) let k = dot(d, c)
+  if k > 0 then smooth(wide + edge, wide, abs(dot(d, r)) / max(k, 0.01)) * smooth(high + edge, high, abs(dot(d, u)) / max(k, 0.01)) else 0
 
 # ---- pictures: a picture to a picture
 luma = c => dot(c, [0.3, 0.6, 0.1])

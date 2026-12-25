@@ -18,7 +18,7 @@ fold(points, 0, (so_far, p) => so_far + p.x)   the same, over the items of a lis
 
 - Built in: `+ - * / ^` (whole powers), `< > <= >=`, `and or not`, `abs sqrt floor round min max sum`, and `width height time`.
 - In the library: `dot length normalize clamp mix fract smooth(from, to, x) sin cos turn(angle, [x, y]) hash2([x, y]) noise2([x, y]) layers(count, noise2)([x, y])`. `decay(x)` is e to the x, for x at or below 0.
-- Comments start with `#`.
+- Comments start with `#`. Definitions can be in any order.
 
 ## Traps
 
@@ -60,7 +60,8 @@ Here y goes up. A shape takes a 3D point and gives a distance. `paint` gives it 
 - **From flat shapes:** `extrude(flat, half_depth, round)` pushes a flat shape such as `polygon` out along z. `lathe(flat)` spins it around the y axis, with x as the distance from the axis.
 - **Combining:** `a |> blend(k, b)` melts two shapes together, which suits bodies and necks. `cut(b)` takes one away. `any([shapes])` puts unpainted shapes together.
 - **Placing:** `move([x, y, z])`, `spin(angle)` around y, `tilt(angle)` around z, `nod(angle)` around x, `grown(size)`, or `scaled(size)` for painted things, `mirrored` (a copy on both sides of x = 0).
-- **Looks:** a look is a function of `at`, which has the position `at.p` and the direction the surface faces `at.n`. So `at => matte(mix(a, b, grain(0.2)(at.p.xy)))(at)` paints a texture. `glowing(at => color)` gives off light. A painted group can be moved as one thing.
+- **Looks:** a look is a function of `at`, which has the position `at.p` the direction the surface faces `at.n`, and the direction of the ray that found it `at.dir`. So `at => matte(mix(a, b, grain(0.2)(at.p.xy)))(at)` paints a texture. `glowing(at => color)` gives off light. A painted group can be moved as one thing.
+- **Colour or glow?** A look's `color` is multiplied by the light, so a warm colour under blue light turns grey. Its `glow` is added after the light and stays as you wrote it.
 - **Light in the air:** `shaft(tip, wide, bottom, thick)(ray, depth)` is a beam that widens downwards. `scenes/barn.zs` shows how.
 - **A light needs a clear path.** If you aim shadow rays at a lamp, aim at a point outside the solid lamp, or the lamp blocks its own light.
 - **Glowing dust, sparks, fireflies:** `specks(count, i => { at, r })(ray, depth)` adds them up as light. Never build them as tiny balls: that made one scene three times slower.
@@ -89,6 +90,35 @@ picture = painting |> (p => store(p, { smooth: 6 })) |> (p => xy => screen(p(xy)
 
 `store(p, { smooth: 6 })` smooths jagged edges of the value called `color`. `screen` turns light into what screens expect, so only use it for 3D light and not for colours picked from a picture.
 
+### Glass, liquid, polished metal
+
+Shiny things show what is around them, so give them something to show: a dark room with a few `softbox` lamps. `through` follows a ray through clear stuff and bends it at every boundary.
+
+```scene
+glass = ball(1)
+drink = p => max(ball(0.85)(p), p.y - 0.2)
+cherry = ball(0.25) |> move([0.1, -0.2, 0.2]) |> paint(matte([0.9, 0.05, 0.1]))
+room = d => [0.05, 0.05, 0.06] + 3 * softbox(d, [-1, 0.8, 0.6], 0.3, 0.8) + 2 * softbox(d, [1, 0.4, 0.2], 0.1, 0.9)
+clear = [0, 0, 0]
+medium = p => if glass(p) > 0 then { bend: 1, soak: clear, glow: clear }
+  else if ball(0.85)(p) > 0 then { bend: 1.5, soak: [0.4, 0.1, 0.4], glow: clear }
+  else if drink(p) > 0 then { bend: 1, soak: clear, glow: clear }
+  else { bend: 1.33, soak: [0.3, 1.2, 3], glow: [0.7, 0.3, 0.02] }
+skins = p => min(abs(glass(p)), min(abs(ball(0.85)(p)), max(abs(p.y - 0.2), ball(0.85)(p))))
+inner = at => at.m.color * (0.4 + 0.8 * max(at.n.y, 0)) + at.m.glow
+shot = ray =>
+  let h = trace(skins, { ...ray, far: 20 }) let n = normalize(slope(skins, h.at))
+  let mirror = 0.04 + 0.96 * (1 - max(-dot(n, ray.dir), 0)) ^ 5
+  let seen = through(6, skins, medium, cherry, inner, room)(ray)
+  { color: if h.hit then mix(seen, room(reflect(ray.dir, n)), mirror) else room(ray.dir), depth: h.t, n }
+picture = render(camera([0, 0.8, 5], [0, 0, 0], 3), shot) |> (p => store(p, { smooth: 6 })) |> film(1)
+```
+
+- **`skins`** is the distance to the nearest boundary between two kinds of stuff, and is never below zero: `abs` of each surface. **`medium`** says what is at a point: how much it bends light, how fast it soaks up red, green and blue, and the light it gives. The two must agree on where things begin and end.
+- Each surface a ray crosses costs one bounce. A glass with drink in it needs 6 to 9. Too few, and the middle goes dark.
+- Polished metal: `color * room(reflect(at.dir, at.n))`. Its colour is all reflection, so it needs a `room` with bright and dark in it.
+- `scenes/bottle.zs` is a full example.
+
 ## Trying it
 
 One command changes the scene, draws it, and says what a picture can't show:
@@ -103,15 +133,16 @@ END
 ```
 
 - **Changing:** a whole definition replaces the one with that name, or is added. For a small change inside a long definition, write `old text ==> new text` on one line. If any change doesn't fit, none is made and every reason is listed. `--undo` goes back one edit. There's no need for a script of your own.
-- **The first time,** add `--ref reference.webp --out folder`. Both are remembered.
+- **The first time,** add `--ref reference.webp --out folder`. Both are remembered. With no reference, use `--shape 1200x800 --out folder`.
 - **`can't be seen: ...`** names things that are hidden, outside the picture, or cut away by a surrounding box. Some are meant to be, like the back of a barn. If one isn't, fix it now, because it won't show in the picture.
 
 Ask for facts before you guess from a picture:
 
 - **Why is it dark, or the wrong colour?** `--at goose_body` or `--at 640,300`. It says what is there, which way it faces, every `let` value from your light and looks that counted there, and whether each light ray got through or what blocked it.
-- **Where is it, how big is it, what hides it?** `--list goose saucer`, or `--list` for everything. Places are given on screen (reference pixels) and in the world.
+- **Where is it, how big is it, what hides it?** `--list goose saucer`, or `--list` for everything. Places are given on screen (reference pixels) and in the world. `stands out` is how different a thing's colour is from what is around it: under 0.1 is hard to see.
 - **A closer look:** `--zoom goose_body` finds the thing by itself. `--zoom left,top,right,bottom` takes an area.
 - **Its shape from all sides:** `--picture name` with `clay(shape, sides(...))`. `--views from_left from_above` shows other cameras.
+- **Movement:** `--times 0 0.5 1` shows those moments side by side, for a scene that uses `time`.
 - **Reference colours:** `--pick x,y x,y`.
 
 Pictures are for judging how it looks. Facts are for finding out where things are and why light does what it does. Names come from your definitions, so give things names worth reading.

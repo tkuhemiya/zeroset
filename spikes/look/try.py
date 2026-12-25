@@ -12,6 +12,8 @@
   --zoom 640,130,1070,340  a closer look at one area (reference pixels), or at a thing by name: --zoom goose
   --views from_left ...    the main picture and other cameras in one sheet
   --picture beam           use another definition as the picture
+  --times 0 0.5 1          the scene at several moments in one sheet (`time` in the scene)
+  --shape 1200x800         the picture's size, when there is no reference: a scene can also be made from a description
   --pick 100,200 500,600   only the reference's colours at these points
 """
 import argparse, collections, json, os, re, signal, subprocess, sys, time
@@ -20,14 +22,14 @@ import numpy as np
 signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # so `| head` ends this quietly
 here = os.path.dirname(os.path.abspath(__file__)); a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 a.add_argument('scene'); a.add_argument('--ref'); a.add_argument('--out'); a.add_argument('--edit', action='store_true'); a.add_argument('--undo', action='store_true'); a.add_argument('--list', nargs='*'); a.add_argument('--at', nargs='+')
-a.add_argument('--picture', default='picture'); a.add_argument('--zoom'); a.add_argument('--views', nargs='+'); a.add_argument('--pick', nargs='+', default=[]); a.add_argument('--height', type=int, default=750); a.add_argument('--note', default='')
+a.add_argument('--picture', default='picture'); a.add_argument('--zoom'); a.add_argument('--views', nargs='+'); a.add_argument('--pick', nargs='+', default=[]); a.add_argument('--height', type=int, default=750); a.add_argument('--note', default=''); a.add_argument('--times', nargs='+'); a.add_argument('--shape')
 o = a.parse_args(); mind = os.path.join(here, 'target/try.json'); kept = json.load(open(mind)) if os.path.exists(mind) else {}; mine = kept.setdefault(os.path.abspath(o.scene), {})
-for k in ('ref', 'out'):
-    if getattr(o, k): mine[k] = os.path.abspath(getattr(o, k))
+for k in ('ref', 'out', 'shape'):
+    if getattr(o, k): mine[k] = getattr(o, k) if k == 'shape' else os.path.abspath(getattr(o, k))
     setattr(o, k, mine.get(k))
-if not o.ref: sys.exit('Say which picture to compare with, once: --ref picture.png')
+if o.pick and not o.ref: sys.exit('There is no reference to pick from. Name it once: --ref picture.png')
 o.out = o.out or os.path.join(here, 'target/tries'); json.dump(kept, open(mind, 'w'), indent=1)
-ref = Image.open(o.ref).convert('RGB'); W, H = ref.size; os.makedirs(o.out, exist_ok=True); back = os.path.join(o.out, 'before-edit.zs')
+ref = Image.open(o.ref).convert('RGB') if o.ref else None; W, H = ref.size if ref else map(int, (o.shape or '1000x1000').split('x')); os.makedirs(o.out, exist_ok=True); back = os.path.join(o.out, 'before-edit.zs')
 colour = lambda im, x, y, r=2: (lambda c: f'[{c[0]:.2f}, {c[1]:.2f}, {c[2]:.2f}]')(np.asarray(im.crop((x - r, y - r, x + r + 1, y + r + 1)), float).mean((0, 1)) / 255)
 if o.pick:
     for p in o.pick: x, y = map(int, p.split(',')); print(f'{x},{y}: {colour(ref, x, y)}')
@@ -42,12 +44,12 @@ def change(text, asked):
         elif start.match(l): block = [l]; blocks.append((start.match(l).group(1), block))
         elif block is not None and blocks and (l.startswith((' ', '\t', ')', ']', '}', '|')) or not l.strip()): block.append(l)
         elif l.startswith('#') or not l.strip(): block = None
-        else: wrong.append(f'not a definition and not `old ==> new`: {l[:80]}')
+        else: wrong.append(f'line {asked[:asked.find(l)].count(chr(10)) + 1} is not a definition and not `old ==> new`: {l[:80]}' + ('. Both sides of ==> must be on one line; to change several lines, send the whole definition' if '==>' in asked else ''))
     for name, b in blocks:
         if name == 'swap':
             old, new = (s.strip() for s in b.split('==>', 1)); n = text.count(old) if old else 0
             if n != 1: wrong.append(f'the scene has this {n} times, not once: {old[:90]}'); continue
-            text = text.replace(old, new); said.append(re.sub(r'\s+', ' ', new)[:30]); continue
+            home = [m.group(1) for l in text[:text.find(old) + len(old)].split('\n') if (m := start.match(l))]; text = text.replace(old, new); said.append('a part of ' + home[-1] if home else 'a part'); continue
         new = '\n'.join(b).rstrip(); lines = text.split('\n'); at = [i for i, l in enumerate(lines) if start.match(l) and start.match(l).group(1) == name]
         if not at: text = text.rstrip('\n') + '\n' + new + '\n'; said.append(name + ' (new)'); continue
         end = at[0] + 1; last = end
@@ -100,30 +102,30 @@ if o.at:
     if not spots: wait(d); sys.exit()
     q = facts(';'.join(f'{x / k},{y / k}' for _, x, y in spots)); wait(d); im = Image.open(whole).convert('RGB').resize((W, H)); num = lambda v: '[' + ', '.join(f'{x:.2f}' for x in v) + ']' if len(v) > 1 else f'{v[0]:.3g}'
     for (name, x, y), p in zip(spots, q['points']):
-        print(f"{x},{y}: " + (f"{p['thing'] or 'an unnamed part'}\n  {p['t']:.1f} away, at {num(p['at'])}, facing {num(p['facing'])}" if p['hit'] else 'nothing but sky') + f"\n  drawn {colour(im, x, y)}, reference {colour(ref, x, y)}")
+        print(f"{x},{y}: " + (f"{p['thing'] or 'an unnamed part'}\n  {p['t']:.1f} away, at {num(p['at'])}, facing {num(p['facing'])}" if p['hit'] else 'nothing but sky') + f"\n  drawn {colour(im, x, y)}" + (f", reference {colour(ref, x, y)}" if ref else ''))
         for r in p['rays']: print(f"  ray `{r['name']}`: " + (f"BLOCKED after {r['t']:.2f} of {r['far']:.2f} by {r['thing'].split(' > ')[-1] or 'something'}" if r['hit'] else f"clear for {r['far']:.2f}" + (f", closeness {r['near']:.2f}" if r['near'] < .995 else '')))
         if p['values']: print('  ' + ', '.join(f'{n} {num(v)}' for n, v in p['values']))
     sys.exit()
 if o.list is not None:
     d = run('--picture', o.picture, size=size(750), out=raw); j = facts('all'); wait(d); T = j['things']; k = W / j['size'][0]; ids = np.array(j['ids']).reshape(j['grid'][::-1]); im = np.asarray(Image.open(raw).convert('RGB').resize(tuple(j['grid']), Image.BOX), float) / 255
     keep = set(range(len(T))) if not o.list else {q for n in o.list for i in find(T, n) for q in under(T, i)}
-    print('thing (indented: inside the one above): share of it seen; box on screen x, y; box in the world x, y, z; share of picture; colour as drawn; work (operations)')
+    print('thing (indented: inside the one above): share of it seen; box on screen x, y; box in the world x, y, z; share of picture; colour as drawn; how far that is from what is around it (under 0.1 is hard to see); work (operations)')
     for i, t in enumerate(T):
         if i not in keep or (t['hole'] and not o.list): continue
-        m = np.isin(ids, under(T, i)); c = im[m].mean(0) if m.any() else None; b = box(t, k); span = lambda a: f"{'..' if t['lo'][a] is None else round(t['lo'][a], 1)} to {'..' if t['hi'][a] is None else round(t['hi'][a], 1)}"
+        m = np.isin(ids, under(T, i)); c = im[m].mean(0) if m.any() else None; e = np.pad(m, 1); e = (e[:-2, 1:-1] | e[2:, 1:-1] | e[1:-1, :-2] | e[1:-1, 2:]) & ~m; out = f"; stands out {np.abs(c - im[e].mean(0)).mean():.2f}" if m.any() and e.any() else ''; b = box(t, k); span = lambda a: f"{'..' if t['lo'][a] is None else round(t['lo'][a], 1)} to {'..' if t['hi'][a] is None else round(t['hi'][a], 1)}"
         line = '  ' * t['depth'] + t['name'] + ': ' + ('a hole' if t['hole'] else f"{t['seen']:.0%} seen" if t['points'] else 'endless' if None in t['lo'] + t['hi'] else 'very thin')
         if b: line += f"; x {b[0]} to {b[2]}, y {b[1]} to {b[3]}"
-        line += f"; world {span(0)}, {span(1)}, {span(2)}" + (f"; {m.mean():.1%}; [{c[0]:.2f}, {c[1]:.2f}, {c[2]:.2f}]" if c is not None else '') + f"; {t['ops']}"
+        line += f"; world {span(0)}, {span(1)}, {span(2)}" + (f"; {m.mean():.1%}; [{c[0]:.2f}, {c[1]:.2f}, {c[2]:.2f}]{out}" if c is not None else '') + f"; {t['ops']}"
         print(line + (f"  <- {trouble(t)}" if trouble(t) else ''))
     sys.exit()
 
 t = time.time()
-if o.views:
-    ims = []
-    for v in [o.picture] + o.views: wait(run('--picture', v, size=(560, 700), out=raw), v); ims.append(Image.open(raw).convert('RGB'))
-    sheet = Image.new('RGB', (570 * min(len(ims), 3), 710 * -(-len(ims) // 3)), 'white')
-    for i, im in enumerate(ims): sheet.paste(im, (570 * (i % 3), 710 * (i // 3)))
-    sheet.save(os.path.join(o.out, 'views.png')); print(f"drew {len(ims)} views in {(time.time() - t) * 1000:.0f} ms. Look at {os.path.join(o.out, 'views.png')}"); sys.exit()
+if o.views or o.times:
+    ims = []; tall = (round(700 * W / H), 700) if W <= H else (700, round(700 * H / W)); shots = [(o.picture, t_) for t_ in o.times] if o.times else [(v, '0') for v in [o.picture] + o.views]
+    for v, t_ in shots: wait(run('--picture', v, '--time', t_, size=tall, out=raw), v); ims.append(Image.open(raw).convert('RGB'))
+    sheet = Image.new('RGB', ((tall[0] + 10) * min(len(ims), 3), (tall[1] + 10) * -(-len(ims) // 3)), 'white')
+    for i, im in enumerate(ims): sheet.paste(im, ((tall[0] + 10) * (i % 3), (tall[1] + 10) * (i // 3)))
+    sheet.save(os.path.join(o.out, 'times.png' if o.times else 'views.png')); print(f"drew {len(ims)} views in {(time.time() - t) * 1000:.0f} ms. Look at {os.path.join(o.out, 'times.png' if o.times else 'views.png')}"); sys.exit()
 area = (0, 0, W, H)
 if o.zoom and re.fullmatch(r'\d+(,\d+){3}', o.zoom): area = tuple(map(int, o.zoom.split(',')))
 elif o.zoom:
@@ -133,20 +135,20 @@ elif o.zoom:
     if area[2] - area[0] < 20 or area[3] - area[1] < 20: sys.exit(f'{o.zoom} is outside the picture')
 h = H if o.zoom else o.height; w = round(W * h / H); draw = run('--picture', o.picture, size=(w, h), out=raw); look = o.picture == 'picture' and not o.zoom; ask = run('--picture', o.picture, '--ask', 'all', size=size(750)) if look else None
 wait(draw); took = time.time() - t
-log = os.path.join(o.out, 'log.tsv'); n = sum(1 for _ in open(log)) + 1 if os.path.exists(log) else 1
+log = os.path.join(o.out, 'log.tsv'); closer = o.zoom or o.picture != 'picture'; n = (sum(1 for l in open(log) if l.split('\t')[4:6] == ['picture', '']) if os.path.exists(log) else 0) + (not closer)  # a closer look isn't a new try
 ours = Image.open(raw).convert('RGB').resize((W, H), Image.LANCZOS); small = (W // 10, H // 10)
-d = np.abs(np.asarray(ref.resize(small, Image.BOX), float) - np.asarray(ours.resize(small, Image.BOX), float)).mean(2) / 255
+d = np.abs(np.asarray(ref.resize(small, Image.BOX), float) - np.asarray(ours.resize(small, Image.BOX), float)).mean(2) / 255 if ref else np.zeros(1)
 open(log, 'a').write(f'{n}\t{time.time():.0f}\t{took * 1000:.0f}\t{d.mean() * 100:.3f}\t{o.picture}\t{o.zoom or ""}\t{o.note}\n')
-A, B = ref.crop(area), ours.crop(area); s = min(900 / A.height, 800 / A.width); big = (round(A.width * s), round(A.height * s)); both = Image.new('RGB', (big[0] * 2 + 10, big[1] + 22), 'white')
-both.paste(A.resize(big, Image.LANCZOS), (0, 22)); both.paste(B.resize(big, Image.LANCZOS), (big[0] + 10, 22)); g = ImageDraw.Draw(both); g.text((4, 5), 'REFERENCE', 'black'); g.text((big[0] + 14, 5), f'OURS, try {n}', 'black')
+A, B = (ref or ours).crop(area), ours.crop(area); two = bool(ref); s = min(900 / A.height, 800 / A.width); big = (round(A.width * s), round(A.height * s)); both = Image.new('RGB', (big[0] * (1 + two) + 10 * two, big[1] + 22), 'white')
+both.paste(A.resize(big, Image.LANCZOS), (0, 22)); right = (big[0] + 10) * two; both.paste(B.resize(big, Image.LANCZOS), (right, 22)); g = ImageDraw.Draw(both); two and g.text((4, 5), 'REFERENCE', 'black'); g.text((right + 4, 5), f'OURS, try {n}', 'black')
 step = next(k for k in (5, 10, 20, 25, 50, 100, 200) if (area[2] - area[0]) / k <= 9 or k == 200)  # rulers, in reference pixels
-for left in (0, big[0] + 10):
+for left in {0, right}:
     for v in range(-(-area[0] // step) * step, area[2], step): x = left + (v - area[0]) * s; g.line((x, 22, x, 30), 'white'); g.text((x + 2, 22), str(v), 'white', stroke_width=1, stroke_fill='black')
     for v in range(-(-area[1] // step) * step, area[3], step): y = 22 + (v - area[1]) * s; g.line((left, y, left + 8, y), 'white'); g.text((left + 2, y), str(v), 'white', stroke_width=1, stroke_fill='black')
-f = os.path.join(o.out, f'try-{n:04}.png'); both.save(f); both.save(os.path.join(o.out, 'latest.png'))
+f = os.path.join(o.out, f'try-{n:04}{"-closer" if closer else ""}.png'); both.save(f); both.save(os.path.join(o.out, 'latest.png'))
 print(f'try {n}: drew {w}x{h} in {took * 1000:.0f} ms. Look at {f}')
 if look:
-    ours.save(os.path.join(o.out, 'whole.png')); print(f'average difference from the reference {d.mean() * 100:.2f}%')
+    ours.save(os.path.join(o.out, 'whole.png')); ref and print(f'average difference from the reference {d.mean() * 100:.2f}%')
     # what a picture doesn't tell: things that are there but can't be seen. Only what is new since the last try
     said, _ = ask.communicate(); T = json.loads(said)['things'] if ask.returncode == 0 else []; now = {}
     for i, q in enumerate(T):
