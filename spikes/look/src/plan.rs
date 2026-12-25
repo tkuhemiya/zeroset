@@ -1,6 +1,6 @@
 //! Splits a picture's formula into programs: one between each round of rays, plus one for each
 //! (ray, part of the union it can land on). Nothing here is declared by the scene.
-use crate::{graph::{Op::*, *}, jit::{compile, Code}, lang::Lang};
+use crate::{graph::{Op::*, *}, jit::{compile, Code}, lang::Lang, store::Hash};
 use std::{cell::RefCell, collections::{HashMap, HashSet}, sync::{atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed}, Arc, Mutex, OnceLock}, time::Instant};
 /// `gate`: a cheap test, and the answer when it passes for every ray. `guide`: proven never to reach zero, so it only limits steps.
 /// `base`: parts too big for a box, computed together so shared math is done once.
@@ -20,7 +20,7 @@ pub struct Cell { pub keys: Code, pub nkeys: usize, pub code: Code, pub rest: Co
 /// `guide`: proven never to reach zero, so it only limits steps.
 pub struct Term { pub walled: Option<Code>, pub region: Option<usize>, pub wide: Option<Code>, pub base: Option<usize>, pub bend: Option<usize>, pub core: Option<usize>, pub group: Option<usize>, pub gate: Option<Code>, pub guide: bool, pub lo: [f32; 3], pub hi: [f32; 3], pub code: Code, pub inv: f32, pub steep: f32, pub axes: [f32; 3], pub proven: bool }
 pub struct Ray { pub j: usize, pub level: usize, pub shape: usize, pub args: [usize; 8], pub hits: usize, pub active: Vec<(usize, bool)>, terms: HashMap<Id, usize>, pub outs: Vec<(Id, usize)>, surf: Vec<OnceLock<Code>>, pub has_soft: bool }
-pub struct Plan { g: G, depth: Vec<usize>, lits: Vec<Option<Vec<(Id, bool)>>>, pub slot: HashMap<Id, usize>, pub slots: usize, front: HashMap<Id, usize>, pub rays: Vec<Ray>, outs: Vec<Vec<Id>>, pub masks: Vec<Vec<(Id, usize)>>, variants: Vec<Mutex<HashMap<u64, Arc<Code>>>>, pub roots: Vec<usize>, pub stages: usize, pub compile_ns: AtomicU64, pub programs: AtomicUsize }
+pub struct Plan { pub g: G, pub used: Vec<Id>, depth: Vec<usize>, lits: Vec<Option<Vec<(Id, bool)>>>, pub slot: HashMap<Id, usize>, pub slots: usize, front: HashMap<Id, usize>, pub rays: Vec<Ray>, outs: Vec<Vec<Id>>, pub masks: Vec<Vec<(Id, usize)>>, variants: Vec<Mutex<HashMap<u64, Arc<Code>>>>, pub roots: Vec<usize>, pub stages: usize, pub compile_ns: AtomicU64, pub programs: AtomicUsize }
 
 fn leaves(g: &G, t: &HashMap<Id, usize>, i: Id, out: &mut Vec<usize>) -> bool { if let Some(&k) = t.get(&i) { out.push(k); return true } if let Min(a, b) = g.ops[i as usize] { leaves(g, t, a, out) && leaves(g, t, b, out) } else if let Some((_, _, m)) = g.gate(i) { leaves(g, t, m, out) } else { false } }
 fn literal(g: &G, c: Id, yes: bool, out: &mut Vec<(Id, bool)>) { match (g.ops[c as usize], yes) { (Not(a), _) => literal(g, a, !yes, out), (And(a, b), true) | (Or(a, b), false) => { literal(g, a, yes, out); literal(g, b, yes, out) } _ => if !out.contains(&(c, yes)) { out.push((c, yes)) } } }
@@ -43,7 +43,7 @@ impl Plan {
         for i in (0..n).rev() { if let Hit(j, k) = g.ops[i] { if k > 0 { continue } let mut all = None; for k in 0..3 { if let Some(s) = lits[i + k].clone() { meet(&mut all, &s) } } if let Some(s) = all { lits[i] = Some(s.clone()); let t = &l.traces[j as usize]; for &a in t.from.iter().chain(&t.dir).chain([&t.far, &t.soft]) { meet(&mut lits[a as usize], &s) } } continue }
             let Some(s) = lits[i].clone() else { continue };
             if let Sel(c, a, b) = g.ops[i] { meet(&mut lits[c as usize], &s); for (x, y) in [(a, true), (b, false)] { let mut q = s.clone(); if settles(c).is_none() { literal(&g, c, y, &mut q) } meet(&mut lits[x as usize], &q) } } else { for a in g.ops[i].args().into_iter().flatten() { meet(&mut lits[a as usize], &s) } } }
-        let mut p = Plan { depth, lits, slot: HashMap::new(), slots: 2, front, rays: vec![], outs: vec![], masks: vec![], variants: vec![], roots: vec![], stages: 0, compile_ns: 0.into(), programs: 0.into(), g };
+        let mut p = Plan { used: (0..n as Id).filter(|&i| lits[i as usize].is_some()).collect(), depth, lits, slot: HashMap::new(), slots: 2, front, rays: vec![], outs: vec![], masks: vec![], variants: vec![], roots: vec![], stages: 0, compile_ns: 0.into(), programs: 0.into(), g };
         for i in 0..n as Id { if let Var(v @ 0..=1) = p.g.ops[i as usize] { p.slot.insert(i, v as usize); } }
         let mut seen = HashSet::new(); let mut todo: Vec<Id> = roots.to_vec(); let mut used: Vec<usize> = vec![]; let mut surf: Vec<Vec<(Id, usize)>> = vec![vec![]; l.traces.len()];
         p.outs = vec![vec![]; 1 + p.depth.iter().max().unwrap()];
@@ -62,7 +62,19 @@ impl Plan {
         p.roots = roots.iter().map(|r| p.slot[r]).collect(); p
     }
     fn build(&self, outs: &[Id], stage: usize, known: &HashMap<Id, bool>, land: Option<(&Ray, usize)>) -> Code {
-        let t0 = Instant::now();
+        let t0 = Instant::now(); let (g, roots) = self.trim(outs, stage, known, land); let c = compile(&g, &roots);
+        self.compile_ns.fetch_add(t0.elapsed().as_nanos() as u64, Relaxed); self.programs.fetch_add(1, Relaxed); c
+    }
+    /// A name for everything about this plan except what depends on the part a ray lands on.
+    pub fn name(&self, threads: usize) -> u128 {
+        let v: Vec<OnceLock<u128>> = (0..self.stages).map(|_| OnceLock::new()).collect(); crate::each_tile(threads.min(self.stages), self.stages, |next| while let Some(s) = next() { let _ = v[s].set(self.program_name(&self.outs[s], s, None)); });
+        let mut h = Hash::new(8); for x in &v { let x = x.get().unwrap(); h.add(*x as u64); h.add((x >> 64) as u64) } for v in [self.slots, self.stages, self.rays.len()].into_iter().chain(self.roots.iter().copied()) { h.add(v as u64) }
+        for r in &self.rays { for v in [r.level, r.shape, r.hits, r.has_soft as usize].into_iter().chain(r.args).chain(r.active.iter().map(|a| a.0 * 2 + a.1 as usize)).chain(r.outs.iter().map(|o| o.1)) { h.add(v as u64) } } h.get()
+    }
+    /// A name for what is worked out where ray `r` lands on part `k`.
+    pub fn surface_name(&self, r: &Ray, k: usize) -> u128 { if r.outs.is_empty() { return 1 } self.program_name(&r.outs.iter().map(|o| o.0).collect::<Vec<_>>(), r.level + 1, Some((r, k))) }
+    fn program_name(&self, outs: &[Id], stage: usize, land: Option<(&Ray, usize)>) -> u128 { let (g, roots) = self.trim(outs, stage, &HashMap::new(), land); let ids: Vec<Id> = roots.iter().map(|r| r.0).collect(); g.name(&g.deep(&ids, false), &roots, 9, None) }
+    fn trim(&self, outs: &[Id], stage: usize, known: &HashMap<Id, bool>, land: Option<(&Ray, usize)>) -> (G, Vec<(Id, usize)>) {
         struct B<'a> { p: &'a Plan, stage: usize, known: &'a HashMap<Id, bool>, land: Option<(&'a Ray, usize)>, o: RefCell<G>, m: RefCell<HashMap<Id, Id>> }
         impl B<'_> {
             fn go(&self, i: Id, top: bool) -> Id {
@@ -79,8 +91,7 @@ impl Plan {
             }
         }
         let b = B { p: self, stage, known, land, o: RefCell::new(G::default()), m: Default::default() };
-        let roots: Vec<(Id, usize)> = outs.iter().map(|&i| (b.go(i, true), self.slot[&i])).collect(); let c = compile(&b.o.borrow(), &roots);
-        self.compile_ns.fetch_add(t0.elapsed().as_nanos() as u64, Relaxed); self.programs.fetch_add(1, Relaxed); c
+        let roots: Vec<(Id, usize)> = outs.iter().map(|&i| (b.go(i, true), self.slot[&i])).collect(); (b.o.into_inner(), roots)
     }
     /// Program for a stage when some yes/no values are the same for all eight pixels. Two bits each: 0 mixed, 1 all no, 2 all yes.
     pub fn stage(&self, s: usize, key: u64) -> Arc<Code> {

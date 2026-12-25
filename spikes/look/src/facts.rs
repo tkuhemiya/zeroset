@@ -1,9 +1,9 @@
 //! What can be proven about a formula: the range of its values and how steep it can get.
-use crate::graph::{Op::*, *};
+use crate::{graph::{Op::*, *}, store::numbers};
 use std::collections::HashMap;
 pub type I = (f32, f32);
 fn mul(a: I, b: I) -> I { let v = [a.0 * b.0, a.0 * b.1, a.1 * b.0, a.1 * b.1].map(|x| if x.is_nan() { 0.0 } else { x }); (v.iter().copied().fold(f32::MAX, f32::min), v.iter().copied().fold(f32::MIN, f32::max)) }
-fn range(g: &G, ord: &[Id], dom: [I; 3], cap: &HashMap<Id, f32>, v: &mut Vec<I>) {
+pub fn range(g: &G, ord: &[Id], dom: [I; 3], cap: &HashMap<Id, f32>, v: &mut Vec<I>) {
     v.clear(); v.resize(g.ops.len(), (0.0, 0.0));
     for &i in ord { let x = |a: Id| v[a as usize];
         let mut r = match g.ops[i as usize] {
@@ -50,7 +50,9 @@ fn moves(g: &G, ord: &[Id], v: &[I], zero: &[Id]) -> Vec<([f32; 3], f32)> {
 }
 /// Proven limits on how much the value changes per unit of movement within `dom` of the origin:
 /// in any direction, and along each axis.
-pub fn steep(g: &G, root: Id, dom: f32) -> (f32, [f32; 3]) {
+pub fn steep(g: &G, root: Id, dom: f32) -> (f32, [f32; 3]) { let v = numbers(name(g, root, dom, 0.0, 1), || { let (s, a) = steep_(g, root, dom); vec![s, a[0], a[1], a[2]] }); (v[0], [v[1], v[2], v[3]]) }
+fn name(g: &G, root: Id, a: f32, b: f32, kind: u64) -> u128 { if crate::store::now().is_none() { return 0 } let mut h = crate::store::Hash::new(kind); let n = g.full_name(&[root], 2); for v in [n as u64, (n >> 64) as u64, a.to_bits() as u64, b.to_bits() as u64] { h.add(v) } h.get() }
+fn steep_(g: &G, root: Id, dom: f32) -> (f32, [f32; 3]) {
     let ord = g.order(&[root], true); let z = g.ops.iter().position(|o| *o == C(0)).map(|i| i as Id);
     let sw: Vec<(Id, Id)> = ord.iter().filter_map(|&i| if let Min(a, b) = g.ops[i as usize] { (Some(b) == z).then_some((i, a)) } else { None }).take(4).collect();
     let mut worst = (0f32, [0f32; 3]); let mut v = vec![];
@@ -74,7 +76,8 @@ pub fn cells(g: &G, roots: &[Id], keys: &[Id]) -> Vec<Id> {
 }
 /// Proven limits on the second derivative along any straight line, lowest and highest. Bulging outward costs nothing:
 /// only the lowest one matters for "how soon could this reach zero", and it is 0 for a ball and for a plane.
-pub fn bend(g: &G, root: Id, dom: f32) -> f32 {
+pub fn bend(g: &G, root: Id, dom: f32) -> f32 { numbers(name(g, root, dom, 0.0, 3), || vec![bend_(g, root, dom)])[0] }
+fn bend_(g: &G, root: Id, dom: f32) -> f32 {
     let ord = g.order(&[root], true); let v = ranges(g, &ord, dom); let d = moves(g, &ord, &v, &[]); let inf = f32::INFINITY; let mut b = vec![(-inf, inf); g.ops.len()];
     let add = |p: I, q: I| (p.0 + q.0, p.1 + q.1); let most = |p: I| p.0.abs().max(p.1.abs()); let times = |p: f32, q: f32| if p == 0.0 || q == 0.0 { 0.0 } else { p * q };
     for &i in &ord { let (x, r) = (|a: Id| b[a as usize], |a: Id| v[a as usize]); let len = |u: &[Id]| u.iter().map(|&q| most(x(q)).powi(2)).sum::<f32>().sqrt();
@@ -91,7 +94,8 @@ pub fn bend(g: &G, root: Id, dom: f32) -> f32 {
 
 /// Smallest box, to about `tol`, that can hold the solid part. Sides it can't close stay at `dom`.
 /// None if the formula never reaches zero at all.
-pub fn bounds(g: &G, root: Id, dom: f32, tol: f32) -> Option<[I; 3]> {
+pub fn bounds(g: &G, root: Id, dom: f32, tol: f32) -> Option<[I; 3]> { let v = numbers(name(g, root, dom, tol, 4), || bounds_(g, root, dom, tol).map_or(vec![], |b| b.iter().flat_map(|b| [b.0, b.1]).collect())); (v.len() == 6).then(|| [(v[0], v[1]), (v[2], v[3]), (v[4], v[5])]) }
+fn bounds_(g: &G, root: Id, dom: f32, tol: f32) -> Option<[I; 3]> {
     let ord = g.order(&[root], true); let (none, mut v) = (HashMap::new(), vec![]); let mut b = [(-dom, dom); 3];
     fn empty(g: &G, root: Id, ord: &[Id], d: [I; 3], left: &mut i32, none: &HashMap<Id, f32>, v: &mut Vec<I>) -> bool {
         *left -= 1; range(g, ord, d, none, v); if v[root as usize].0 > 0.0 { return true } if *left < 0 { return false }

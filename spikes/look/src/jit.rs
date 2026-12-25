@@ -3,7 +3,7 @@ use crate::graph::{Op::*, *};
 use iced_x86::code_asm::{registers::*, *};
 pub struct Code { ptr: *mut u8, cap: usize, pub bytes: usize, consts: Vec<[f32; 8]>, pub ops: usize }
 unsafe impl Sync for Code {} unsafe impl Send for Code {}
-impl Drop for Code { fn drop(&mut self) { unsafe { libc::munmap(self.ptr as _, self.cap); } } }
+impl Drop for Code { fn drop(&mut self) { if self.cap > 0 { unsafe { libc::munmap(self.ptr as _, self.cap); } } } }
 const Y: [AsmRegisterYmm; 16] = [ymm0, ymm1, ymm2, ymm3, ymm4, ymm5, ymm6, ymm7, ymm8, ymm9, ymm10, ymm11, ymm12, ymm13, ymm14, ymm15];
 impl Code {
     /// Reads inputs from and writes results to blocks of 8 floats. `pics` points at stored picture channels.
@@ -14,8 +14,11 @@ impl Code {
 pub fn compile(g: &G, roots: &[(Id, usize)]) -> Code {
     let n0 = g.ops.len(); let ids: Vec<Id> = roots.iter().map(|r| r.0).collect();
     // depth-first order keeps values close to where they are used
-    let mut ord = vec![]; let mut state = vec![0u8; n0];
-    for &r in &ids { let mut st = vec![r]; while let Some(&i) = st.last() { let s = &mut state[i as usize]; if *s == 2 { st.pop(); continue } if *s == 1 { *s = 2; ord.push(i); st.pop(); continue } *s = 1; for a in g.ops[i as usize].args().into_iter().flatten().rev() { if state[a as usize] == 0 { st.push(a) } } } }
+    let ord = g.deep(&ids, false);
+    // machine code reads every plain number from a table, so formulas that differ only in numbers can share it
+    let mut plain = vec![]; let store = crate::store::now(); let name = if store.is_some() { g.name(&ord, roots, 100, Some(&mut plain)) } else { 0 };
+    if let Some(b) = store.as_ref().and_then(|s| s.get(name)) { let word = |k: usize| u32::from_le_bytes(b[4 * k..4 * k + 4].try_into().unwrap()); let nc = word(0) as usize;
+        let consts = (0..nc).map(|k| { let v = word(2 + k); let bits = if word(2 + nc + k) == 0 { v } else { plain[v as usize] }; [f32::from_bits(bits); 8] }).collect(); let code = &b[8 + 8 * nc..]; return Code { ptr: code.as_ptr() as *mut u8, cap: 0, bytes: code.len(), consts, ops: word(1) as usize } }
     let mut count = vec![0u32; n0]; for &i in &ord { for a in g.ops[i as usize].args().into_iter().flatten() { count[a as usize] += 1 } }
     let mut is_root = vec![false; n0]; for &r in &ids { is_root[r as usize] = true }
     // a*b+c in one instruction, when the product is used only there
@@ -72,6 +75,7 @@ pub fn compile(g: &G, roots: &[(Id, usize)]) -> Code {
     for &(r, o) in roots { let m = match g.ops[r as usize] { C(b) => ymmword_ptr(rdx + k(b, &mut consts)), Var(v) => ymmword_ptr(rdi + 32 * v as i32), _ => continue }; a.vmovups(ymm0, m).unwrap(); a.vmovups(ymmword_ptr(rsi + 32 * o as i32), ymm0).unwrap() }
     a.mov(rsp, rbp).unwrap(); a.pop(rbp).unwrap(); a.ret().unwrap();
     let b = a.assemble(0).unwrap();
+    if let Some(s) = store { let mut v: Vec<u8> = vec![]; for x in [consts.len() as u32, ord.len() as u32] { v.extend(x.to_le_bytes()) } let find: Vec<(u32, u32)> = consts.iter().map(|c| { let b = c[0].to_bits(); match plain.iter().position(|p| *p == b) { Some(k) => (k as u32, 1), None => (b, 0) } }).collect(); for f in &find { v.extend(f.0.to_le_bytes()) } for f in &find { v.extend(f.1.to_le_bytes()) } v.extend(&b); s.put(name, &v) }
     unsafe { let cap = b.len().next_multiple_of(4096); let p = libc::mmap(std::ptr::null_mut(), cap, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0) as *mut u8; assert!(p as isize != -1);
         std::ptr::copy_nonoverlapping(b.as_ptr(), p, b.len()); assert_eq!(libc::mprotect(p as _, cap, libc::PROT_READ | libc::PROT_EXEC), 0);
         Code { ptr: p, cap, bytes: b.len(), consts, ops: ord.len() } }

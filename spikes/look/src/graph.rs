@@ -19,6 +19,8 @@ pub struct Fact { pub inputs: Vec<Id>, pub low: f32, pub high: f32, pub steep: f
 #[derive(Default, Clone)]
 pub struct G { pub ops: Vec<Op>, seen: HashMap<Op, Id>, pub facts: Vec<Fact> }
 pub const YES: u32 = u32::MAX;
+/// Numbers the machine code itself relies on.
+pub const SPECIAL: [u32; 3] = [0, 0x7fff_ffff, YES];
 /// Stand-ins for the point a shape is evaluated at.
 pub const P: u16 = 60000;
 
@@ -89,6 +91,24 @@ impl G {
         for i in (0..self.ops.len()).rev() { if need[i] { for a in self.ops[i].args().into_iter().flatten() { need[a as usize] = true } if let (true, Known(k, _)) = (facts, self.ops[i]) { for &a in &self.facts[k as usize].inputs { need[a as usize] = true } } } }
         (0..self.ops.len() as Id).filter(|&i| need[i as usize]).collect()
     }
+    /// Nodes `roots` need, each after its inputs, in an order that depends only on the formulas.
+    pub fn deep(&self, roots: &[Id], facts: bool) -> Vec<Id> {
+        let mut ord = vec![]; let mut state = vec![0u8; self.ops.len()]; let mut st = vec![];
+        for &r in roots { st.push(r); while let Some(&i) = st.last() { let s = &mut state[i as usize]; if *s == 2 { st.pop(); continue } if *s == 1 { *s = 2; ord.push(i); st.pop(); continue } *s = 1; let o = self.ops[i as usize]; if let (true, Known(k, _)) = (facts, o) { for &a in &self.facts[k as usize].inputs { if state[a as usize] == 0 { st.push(a) } } } for a in o.args().into_iter().flatten().rev() { if state[a as usize] == 0 { st.push(a) } } } }
+        ord
+    }
+    /// A name for some formulas that is the same in every run. With `loose`, plain numbers are left out of the name and
+    /// listed there instead, so formulas that differ only in their numbers share it.
+    pub fn name(&self, ord: &[Id], roots: &[(Id, usize)], kind: u64, mut loose: Option<&mut Vec<u32>>) -> u128 {
+        let mut h = crate::store::Hash::new(kind); let mut at = vec![0u32; self.ops.len()]; let mut seen: HashMap<u32, u64> = HashMap::new();
+        for (n, &i) in ord.iter().enumerate() { at[i as usize] = n as u32; let o = self.ops[i as usize];
+            let tag = match o { Var(v) => 1 << 8 | v as u64, C(b) => match &mut loose { Some(l) if !SPECIAL.contains(&b) => 2 << 32 | *seen.entry(b).or_insert_with(|| { l.push(b); l.len() as u64 - 1 }), _ => 3 << 32 | b as u64 }, Hit(a, b) => 4 << 32 | (a as u64) << 8 | b as u64, Add(..) => 5, Sub(..) => 6, Mul(..) => 7, Div(..) => 8, Min(..) => 9, Max(..) => 10, Lt(..) => 11, And(..) => 12, Or(..) => 13, Abs(_) => 14, Sqrt(_) => 15, Round(_) => 16, Floor(_) => 17, Not(_) => 18, Sel(..) => 19, Read(c, _) => 20 << 32 | c as u64,
+                Known(k, _) => { let f = &self.facts[k as usize]; for v in [f.low, f.high, f.steep, f.bend] { h.add(v.to_bits() as u64) } h.add(f.average as u64); for &q in &f.inputs { h.add(at[q as usize] as u64) } 21 } };
+            h.add(tag); let a = o.args(); if let [Some(x), y, z] = a { h.add((at[x as usize] as u64) << 32 | y.map_or(u32::MAX, |y| at[y as usize]) as u64); if let Some(z) = z { h.add(at[z as usize] as u64) } } }
+        for &(r, o) in roots { h.add((at[r as usize] as u64) << 32 | o as u64) } h.get()
+    }
+    /// A name for formulas with everything known about them.
+    pub fn full_name(&self, roots: &[Id], kind: u64) -> u128 { let ord = self.deep(roots, true); let r: Vec<(Id, usize)> = roots.iter().enumerate().map(|(k, &r)| (r, k)).collect(); self.name(&ord, &r, kind, None) }
     /// Copy formulas from `from`, replacing nodes where `f` says so. `keep` carries facts across.
     pub fn copy(&mut self, from: &G, roots: &[Id], keep: bool, mut f: impl FnMut(&mut G, Id) -> Option<Id>) -> Vec<Id> {
         let mut m = vec![0; from.ops.len()];

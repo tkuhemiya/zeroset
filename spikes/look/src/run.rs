@@ -6,7 +6,7 @@ type M = Mask<i32, 8>;
 fn s(v: f32) -> F { F::splat(v) }
 /// Most pixels handled together: 64 groups of 8.
 pub const BATCH: usize = 64;
-pub struct Worker { pub st: Vec<f32>, tmp: Vec<f32>, ids: Vec<Vec<[i32; 8]>>, cache: Vec<Vec<(u64, Arc<Code>)>>, pub steps: [u64; 16], pub evals: [u64; 16], pub no_cull: bool, brute: bool, pub time: [u64; 4], pub each: [u64; 16], old: Option<u32>, tune: [f32; 6], bend: bool }
+pub struct Worker { pub st: Vec<f32>, tmp: Vec<f32>, pub ids: Vec<Vec<[i32; 8]>>, cache: Vec<Vec<(u64, Arc<Code>)>>, pub steps: [u64; 16], pub evals: [u64; 16], pub no_cull: bool, brute: bool, pub time: [u64; 4], pub each: [u64; 16], old: Option<u32>, tune: [f32; 6], bend: bool }
 fn tick() -> u64 { unsafe { std::arch::x86_64::_rdtsc() } }
 impl Worker { pub fn new(p: &Plan) -> Worker { Worker { st: vec![0.0; p.slots * 8 * BATCH], tmp: vec![0.0; p.slots * 8], ids: vec![vec![[0; 8]; BATCH]; p.rays.len()], cache: vec![vec![]; p.stages], steps: [0; 16], evals: [0; 16], time: [0; 4], each: [0; 16], old: std::env::var("OLD").ok().map(|v| v.parse().unwrap()), tune: { let v = std::env::var("TUNE").unwrap_or("0.4,0.06,0.1,400,2,0.1".into()); let v: Vec<f32> = v.split(',').map(|x| x.parse().unwrap()).collect(); [v[0], v[1], v[2], v[3], v[4], v[5]] }, bend: std::env::var("NO_BEND").is_err() && std::env::var("BRUTE").is_err(), no_cull: std::env::var("NO_CULL").is_ok() || std::env::var("BRUTE").is_ok(), brute: std::env::var("BRUTE").is_ok() } } }
 fn get(st: &[f32], p: usize, n: usize, slot: usize) -> F { F::from_slice(&st[(p * n + slot) * 8..]) }
