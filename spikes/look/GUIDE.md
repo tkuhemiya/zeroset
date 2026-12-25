@@ -10,6 +10,7 @@ name = value                          a definition starts at the left edge; its 
 let x = 3 x * 2                       a local name, then the result. No `return`
 if a < b and not c then 1 else 0      always needs `else`. Both sides must have the same form
 [1, 2, 3]   v.x   v.xy   c.rgb        lists; math works on each number: [1, 2] * 3 + [0, 1]
+"OPEN"                                a list of letter codes, for `letters`
 { d: 1, color }   r.d   { ...r, d: 2 }    records
 p |> f(2)                             the same as f(2)(p). Lines may start with |>
 fold(8, 0, (so_far, i) => so_far + i) the only loop: i is 0 to 7. The count is fixed, at most 256
@@ -75,11 +76,13 @@ toy = block([1, 0.6, 0.5], 0.1) |> paint(paper)
 picture = colours(toy, camera([2.6, 1.8, 5], [0, 0, 0], 3))
 ```
 
+- **Letters:** `letters("OPEN 24/7", thick)` is one flat shape around `[0, 0]`, 1 high. `placed([x, y], angle, size)` moves and sizes it, then `stamp` paints it on. `raised(q => word(q.xy), body)` makes it stand out. In `painted` pictures y goes down, so add `|> flipped`.
+- **Around a bottle or can:** `wrap(flat, look, r)` is like `stamp`, but bent around the y axis at radius `r`. `raised(around(flat, r), body)` stands out. `scenes/checks/letters.zs` shows all of these.
+- **Marks stay on their thing** when it is moved or turned afterwards. For your own textures, `at.own` is the point before any moving and turning, and `at.p` is the place in the world.
 - **Colour or glow?** A look's `color` is multiplied by the light, so a warm colour under blue light turns grey. Its `glow` is added after the light and stays as you wrote it.
 - **Light in the air:** `shaft(tip, wide, bottom, thick)(ray, depth)` is a beam that widens downwards. `scenes/barn.zs` shows how.
 - **A light needs a clear path.** If you aim shadow rays at a lamp, aim at a point outside the solid lamp, or the lamp blocks its own light.
 - **Glowing dust, sparks, fireflies:** `specks(count, i => { at, r })(ray, depth)` adds them up as light. Never build them as tiny balls: that made one scene three times slower.
-- **From the world back to a turned thing,** as a look sometimes needs: after `spin(angle) |> move(at)`, the thing's own point is `turn(angle, (p - at).xz)`, with the same sign.
 - **Colours are light, not screen colours.** `film` brightens dark values a lot: 0.05 is already a visible blue. A glow above 1 blooms and turns white.
 - **Speed:** wrap a big group in `within(box)`, or `within_d(box)` if unpainted, with a simple shape that surrounds it. Far rays then skip the group. Anything outside the box disappears. `try.py` says so when it happens.
 - **Limits:** a world can join 128 painted parts. Fewer is faster, so give things of one colour one `paint`. For a row of posts, use `p => fold(12, 99, (d, i) => min(d, post(p - [i, 0, 0])))`.
@@ -210,7 +213,30 @@ target/release/look-spike scenes/frosted.zs --size 600x600 --print 'view([300, 3
 - `list(count, i => ...)` makes a table: a value for each `i`, counting from 0.
 - `--time 1.5` asks at that moment.
 - A distance below 0 is inside the shape. `trace` says where a ray lands.
-- Anything that comes after `render` or `store` can't be printed yet. A `false` that never depended on a ray prints as `0`.
+- `picture([320, 200])` is the finished colour of that pixel, and `pixels(picture, 16, 9)` is a grid of them. These do draw the picture first.
+- A `false` that never depended on a ray prints as `0`.
+
+**What does the camera see, and what not?** `--see` draws the picture as letters, one for each named thing. Then it lists what is not in sight, what is in the way, and where a camera would see it best. `--see 320,200` lists everything behind that pixel, front to back, as if it were all glass.
+
+```
+not seen:
+  world > lamp: behind wall. Best seen from [0.31, 7.38, 2.55] looking at [0.31, 0.01, -1.2]: 100% in sight
+  world > coin: behind safe. No camera around it would see it: it is closed in
+```
+
+### Values from the command line
+
+`--set name=value` uses another value for one of the scene's definitions, without changing the file. Any definition can be set, to anything the language can say, and what you wrote in the scene is the value when you don't. So give a name to whatever you want to try out:
+
+```
+turned = 0.6
+words = "OPEN"
+view = camera([7 * sin(turned), 2, 7 * cos(turned)], [0, 0, 0], 2)
+```
+
+```bash
+target/release/look-spike scene.zs --size 800x500 --set turned=2.9 --set 'words = "CLOSED"' --see
+```
 
 Ask for facts before you guess from a picture:
 

@@ -1,7 +1,7 @@
 //! Answers about a scene in facts instead of pixels: where each named thing is, how much of it is seen and what is in
 //! the way, and for single pixels what is there and how its light came about. Slow and simple on purpose: rays are
 //! followed with the plain distance formula, so this also doesn't depend on any of the tricks used for drawing.
-use crate::{graph::{Op::*, *}, jit::{compile, Code}, lang::{Lang, Trace}};
+use crate::{graph::{Op::*, *}, jit::{compile, Code}, lang::{Lang, Trace, V}};
 use std::fmt::Write;
 type P3 = [f32; 3];
 const STEPS: usize = 1500;
@@ -28,10 +28,10 @@ fn follow(d: &Dist, rays: &[Line]) -> Vec<(f32, bool, f32)> {
     for i in go { s[i].0 = rays[i].far } s
 }
 /// Every value of the program at one pixel, rays included. Values that need a stored picture are not a number.
-fn values(g: &G, traces: &[Trace], worlds: &[Dist], xy: [f32; 2]) -> Vec<u32> {
+fn values(g: &G, traces: &[Trace], worlds: &[Dist], xy: [f32; 2], read: &dyn Fn(u16, usize) -> f32) -> Vec<u32> {
     let mut v = vec![f32::NAN.to_bits(); g.ops.len()]; let f = f32::from_bits; let b = |x: bool| if x { YES } else { 0 };
     for i in 0..g.ops.len() { let a = |k: Id| v[k as usize]; let x = |k: Id| f(v[k as usize]);
-        let r = match g.ops[i] { Var(k @ 0..=1) => xy[k as usize].to_bits(), Var(_) | Read(..) => f32::NAN.to_bits(), C(c) => c, Known(_, p) => a(p),
+        let r = match g.ops[i] { Var(k @ 0..=1) => xy[k as usize].to_bits(), Var(_) => f32::NAN.to_bits(), Read(c, i) => if x(i).is_finite() { read(c, x(i).max(0.0) as usize).to_bits() } else { f32::NAN.to_bits() }, C(c) => c, Known(_, p) => a(p),
             Hit(_, k) if k > 0 => continue,
             Hit(j, _) => { let t = &traces[j as usize]; let r = Line { from: t.from.map(x), dir: t.dir.map(x), far: x(t.far), soft: x(t.soft) }; let h = follow(&worlds[t.shape], &[r])[0]; let i = t.t as usize; v[i + 1] = b(h.1); v[i + 2] = h.2.min(1.0).to_bits(); v[i] = h.0.to_bits(); continue }
             Add(p, q) => (x(p) + x(q)).to_bits(), Sub(p, q) => (x(p) - x(q)).to_bits(), Mul(p, q) => (x(p) * x(q)).to_bits(), Div(p, q) => (x(p) / x(q)).to_bits(), Min(p, q) => x(p).min(x(q)).to_bits(), Max(p, q) => x(p).max(x(q)).to_bits(),
@@ -67,19 +67,56 @@ fn fill(d: &Dist, seed: u32) -> ([f32; 6], Vec<P3>) {
     // cells are coarse, the points in them are not
     if pts.len() >= 100 { for a in 0..3 { b[a] = pts.iter().map(|p| p[a]).fold(f32::MAX, f32::min); b[a + 3] = pts.iter().map(|p| p[a]).fold(f32::MIN, f32::max) } } pts.truncate(256); (b, pts)
 }
-struct Thing { name: String, up: Option<usize>, depth: usize, d: Id, ops: usize, lo: P3, hi: P3, pts: Vec<P3>, hole: bool, cut: Option<(String, f32)> }
+struct Thing { name: String, up: Option<usize>, depth: usize, d: Id, ops: usize, lo: P3, hi: P3, pts: Vec<P3>, hole: bool, /** The first thing with this name and this very shape. */ twin: usize, /** Only used to shape something else. */ helper: bool, cut: Option<(String, f32)> }
 fn text(v: f32) -> String { if v.is_finite() { format!("{v:.4}") } else { "null".into() } }
 fn list(v: &[f32]) -> String { format!("[{}]", v.iter().map(|x| text(*x)).collect::<Vec<_>>().join(",")) }
 
-/// The value of an expression, as text. Rays are followed, but nothing is drawn.
-pub fn print(l: &mut Lang, src: &str) -> Result<String, String> {
-    let v = l.answer(src)?; let ids = Lang::numbers(&v); let need = |l: &Lang, ids: &[Id]| l.g.order(ids, true); let mut all = need(l, &ids);
+/// The value of an expression, as text. Rays are followed, but nothing is drawn. `None` if it needs a finished picture and there is no `read` for one.
+pub fn print(l: &Lang, v: &V, read: Option<&dyn Fn(u16, usize) -> f32>) -> Option<String> {
+    let ids = Lang::numbers(v); let need = |l: &Lang, ids: &[Id]| l.g.order(ids, true); let mut all = need(l, &ids);
     for t in &l.traces { if all.iter().any(|&i| (t.t..t.t + 3).contains(&i)) { let more: Vec<Id> = t.from.iter().chain(&t.dir).chain([&t.far, &t.soft]).copied().collect(); all.extend(need(l, &more)) } }
-    if all.iter().any(|&i| matches!(l.g.ops[i as usize], Read(..))) { return Err(format!("`{src}` reads a stored picture, and that only exists while drawing. Ask for something from before `render` or `store`")) }
-    let worlds: Vec<Dist> = l.shapes.iter().map(|s| { let mut d = Dist::new(&l.g, &[s.root]); d.step = 0.9 / d.steepest().clamp(1.0, 6.0); d }).collect(); let x = values(&l.g, &l.traces, &worlds, [f32::NAN; 2]); Ok(l.write(&v, &x, 0))
+    if all.iter().any(|&i| matches!(l.g.ops[i as usize], Read(..))) && read.is_none() { return None }
+    let worlds: Vec<Dist> = l.shapes.iter().map(|s| { let mut d = Dist::new(&l.g, &[s.root]); d.step = 0.9 / d.steepest().clamp(1.0, 6.0); d }).collect(); let x = values(&l.g, &l.traces, &worlds, [f32::NAN; 2], read.unwrap_or(&|_, _| f32::NAN)); Some(l.write(v, &x, 0))
 }
 
-pub fn report(l: &mut Lang, size: (usize, usize), points: &[[f32; 2]], things: bool, threads: usize) -> Result<String, String> {
+fn full(all: &[Thing], k: usize) -> String { let mut s = vec![]; let mut u = Some(k); while let Some(x) = u { s.push(all[x].name.clone()); u = all[x].up } s.reverse(); if s.len() > 3 { format!("{} > ... > {}", s[0], s[s.len() - 1]) } else { s.join(" > ") } }
+fn spot(p: P3) -> String { format!("[{}]", p.map(|x| format!("{x:.2}").trim_end_matches('0').trim_end_matches('.').to_string()).map(|s| if s == "-0" { "0".into() } else { s }).join(", ")) }
+/// What a ray goes through, front to back, as if every surface were glass.
+fn layers(all: &[Thing], xy: [f32; 2], r: &Line, world: &Dist, every: Option<&Dist>) -> String {
+    let mut s = format!("the ray through {},{} meets, front to back:\n", xy[0], xy[1]); let Some(e) = every else { return s + "  nothing with a name" }; let safe = 0.9 / e.steepest().clamp(1.0, 6.0);
+    let mut open: Vec<Option<f32>> = vec![None; all.len()]; let mut met: Vec<(f32, f32, usize)> = vec![]; let mut t = 0.0f32;
+    for _ in 0..6000 { let p = [along(r, t)]; let v = &e.all(&p)[0]; let solid = world.one(&p)[0]; let mut step = f32::MAX;
+        for k in 0..all.len() { if all[k].hole || all[k].helper || all[k].twin != k { continue } step = step.min(v[k].abs()); let inside = v[k] <= 0.0005 && solid <= 0.0005; match (inside, open[k]) { (true, None) => open[k] = Some(t), (false, Some(a)) => { met.push((a, t, k)); open[k] = None } _ => {} } }
+        step = step.min(if solid.abs() > 0.0 { solid.abs() } else { step }); t += (step * safe).max(0.001 + t * 0.0003); if t >= r.far { break } }
+    for (k, a) in open.iter().enumerate() { if let Some(a) = a { met.push((*a, f32::INFINITY, k)) } }
+    let under = |a: usize, b: usize| { let mut u = all[a].up; while let Some(x) = u { if x == b { return true } u = all[x].up } false };
+    let mut keep: Vec<(f32, f32, usize)> = met.iter().filter(|m| !met.iter().any(|n| (n.0 - m.0).abs() < 0.01 + m.0 * 0.001 && under(n.2, m.2))).copied().collect(); keep.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if keep.is_empty() { s += "  nothing" } for (i, m) in keep.iter().enumerate() { let _ = writeln!(s, "  {:>7.2} away  {}{}  at {}{}", m.0, full(all, m.2), if i == 0 { "  <- seen here" } else { "" }, spot(along(r, m.0)), if m.1.is_finite() { format!(", {:.2} thick", m.1 - m.0) } else { String::new() }); } s.trim_end().into()
+}
+/// The picture as letters, then everything that isn't in it: why, and where a camera would see it.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn seen_text(all: &[Thing], look: &[(f32, f32, Vec<(String, f32)>, Option<[f32; 4]>)], ids: &[i32], (gw, gh): (usize, usize), (w, h): (usize, usize), eye: &Line, world: &Dist, solid: &[Vec<f32>], every: Option<&Dist>, threads: usize) -> String {
+    let mut s = String::new(); let mut count = vec![0usize; all.len()]; for &i in ids { if i >= 0 { count[i as usize] += 1 } } let mut shown: Vec<usize> = (0..all.len()).filter(|&k| count[k] > 0).collect(); shown.sort_by_key(|&k| std::cmp::Reverse(count[k]));
+    const SIGNS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"; let sign = |i: i32| if i == -1 { '.' } else if i < 0 { '?' } else { shown.iter().position(|&k| k as i32 == i).and_then(|p| SIGNS.get(p)).map_or('*', |b| *b as char) };
+    let cols = gw.min(80); let rows = (cols * h).div_ceil(w * 2).max(1); let _ = writeln!(s, "What the camera at {} sees. Each letter is {} x {} pixels, `.` is sky.\n", spot(eye.from), w / cols, h / rows);
+    for y in 0..rows { let line: String = (0..cols).map(|x| sign(ids[(y * 2 + 1) * gh / (rows * 2) * gw + (x * 2 + 1) * gw / (cols * 2)])).collect(); s += line.trim_end(); s.push('\n') }
+    s += "\nseen, largest first:\n"; for &k in &shown { let _ = writeln!(s, "  {} {}  {:.1}% of the picture{}", sign(k as i32), full(all, k), count[k] as f32 * 100.0 / ids.len() as f32, if look[k].0 < 0.5 && all[k].pts.len() > 8 { format!(", {:.0}% of it is in sight{}", look[k].0 * look[k].1 * 100.0, look[k].2.first().map_or(String::new(), |b| format!(", mostly behind {}", b.0))) } else { String::new() }); }
+    // a thing counts as seen when any part of it is
+    let mut seen = vec![false; all.len()]; for &k in &shown { for j in 0..all.len() { if all[j].twin == k { let mut u = Some(j); while let Some(x) = u { seen[x] = true; u = all[x].up } } } }
+    let lost: Vec<usize> = (0..all.len()).filter(|&k| !seen[k] && !all[k].helper && all[k].twin == k && !all[k].pts.is_empty() && all[k].up.is_none_or(|u| seen[u] || all[u].pts.is_empty())).collect(); if lost.is_empty() { return s + "\neverything with a name is in sight, at least partly" }
+    let said: Vec<std::sync::OnceLock<String>> = lost.iter().map(|_| Default::default()).collect();
+    crate::each_tile(threads, lost.len(), |next| while let Some(n) = next() { let k = lost[n]; let t = &all[k]; let kept: Vec<P3> = t.pts.iter().zip(&solid[k]).filter(|x| *x.1 <= 0.002).map(|x| *x.0).take(32).collect();
+        if t.hole || kept.is_empty() { let _ = said[n].set(match &t.cut { Some(c) if c.0 != "the world" => format!("cut away by {}", c.0), _ => "not solid: it is taken away from something, or nothing uses it".into() }); continue }
+        let why = if look[k].1 < 0.05 { let side = look[k].3.map_or("behind the camera", |b| if b[2] < 0.0 { "past the left edge" } else if b[0] > w as f32 { "past the right edge" } else if b[3] < 0.0 { "above the picture" } else { "below the picture" }); side.to_string() } else if look[k].2.is_empty() { "too small to notice at this size".into() } else { format!("behind {}", look[k].2.iter().map(|b| b.0.clone()).collect::<Vec<_>>().join(" and ")) };
+        let mid: P3 = std::array::from_fn(|a| kept.iter().map(|p| p[a]).sum::<f32>() / kept.len() as f32); let to: P3 = std::array::from_fn(|a| eye.from[a] - mid[a]); let far = to.iter().map(|x| x * x).sum::<f32>().sqrt(); let mut best = (0.0f32, 0.0f32, mid);
+        for up in [-0.3f32, 0.15, 0.6, 1.1, 1.5] { for turn in 0..12 { let a = turn as f32 * std::f32::consts::TAU / 12.0; let d = [a.cos() * up.cos(), up.sin(), a.sin() * up.cos()]; let from: P3 = std::array::from_fn(|a| mid[a] + d[a] * far);
+            let aim: Vec<Line> = kept.iter().map(|p| { let v: P3 = std::array::from_fn(|a| p[a] - from[a]); let n = v.iter().map(|x| x * x).sum::<f32>().sqrt(); Line { from, dir: v.map(|x| x / n), far: n, soft: 0.0 } }).collect(); let f = follow(world, &aim); let p: Vec<P3> = aim.iter().zip(&f).map(|(r, f)| along(r, f.0)).collect();
+            let see = every.unwrap().all(&p).iter().zip(&f).filter(|(v, f)| f.0 > 0.01 && (!f.1 || v[k].abs() < 0.004 + f.0 * 0.002)).count() as f32 / aim.len() as f32; let near = (0..3).map(|a| d[a] * to[a]).sum::<f32>() / far; if see > 0.0 && see + near * 0.1 > best.0 { best = (see + near * 0.1, see, from) } } }
+        let _ = said[n].set(format!("{why}. {}", if best.1 < 0.02 { "No camera around it would see it: it is closed in".into() } else { format!("Best seen from {} looking at {}: {:.0}% in sight", spot(best.2), spot(mid), best.1 * 100.0) })); });
+    s += "\nnot seen:\n"; for (k, x) in lost.iter().zip(said) { let _ = writeln!(s, "  {}: {}", full(all, *k), x.into_inner().unwrap()); } s.trim_end().into()
+}
+
+pub fn report(l: &mut Lang, size: (usize, usize), points: &[[f32; 2]], things: bool, see: bool, threads: usize) -> Result<String, String> {
     let (w, h) = (size.0 as f32, size.1 as f32); let g = &l.g;
     let hits: Vec<bool> = { let mut v = vec![false; g.ops.len()]; for i in 0..v.len() { v[i] = matches!(g.ops[i], Hit(..)) || g.ops[i].args().into_iter().flatten().any(|a| v[a as usize]) } v };
     // the ray from the eye: one that waits for no other ray. With several, the one whose world has most names
@@ -89,7 +126,7 @@ pub fn report(l: &mut Lang, size: (usize, usize), points: &[[f32; 2]], things: b
     let plain = |i: Id| { let o = g.order(&[i], false); (o.iter().any(|&i| matches!(g.ops[i as usize], Var(k) if k >= P)) && !o.iter().any(|&i| matches!(g.ops[i as usize], Hit(..) | Read(..) | Var(0..=1)))).then_some(o.len()) };
     let names = &l.named[world]; let mut all: Vec<Thing> = vec![]; let mut place: Vec<Option<usize>> = vec![];
     for n in names { let up = n.up.and_then(|u| place[u]); let Some(ops) = plain(n.d) else { place.push(up); continue }; if let Some(u) = up { if all[u].d == n.d { place.push(up); continue } }
-        place.push(Some(all.len())); all.push(Thing { name: n.name.clone(), up, depth: up.map_or(0, |u| all[u].depth + 1), d: n.d, ops, lo: [f32::NEG_INFINITY; 3], hi: [f32::INFINITY; 3], pts: vec![], hole: false, cut: None }) }
+        place.push(Some(all.len())); all.push(Thing { name: n.name.clone(), up, depth: up.map_or(0, |u| all[u].depth + 1), d: n.d, ops, lo: [f32::NEG_INFINITY; 3], hi: [f32::INFINITY; 3], pts: vec![], hole: false, twin: 0, helper: false, cut: None }) }
     for i in 0..all.len() { let same: Vec<usize> = (0..all.len()).filter(|&j| all[j].name == all[i].name).collect(); if same.len() > 1 { for (k, j) in same.into_iter().enumerate() { all[j].name = format!("{} {}", all[j].name, k + 1) } } }
     let ds: Vec<Id> = all.iter().map(|t| t.d).collect(); let every = if ds.is_empty() { None } else { Some(Dist::new(g, &ds)) };
     // points inside each thing, and which of them made it into the world
@@ -104,6 +141,9 @@ pub fn report(l: &mut Lang, size: (usize, usize), points: &[[f32; 2]], things: b
     let table: Vec<Vec<Vec<f32>>> = all.iter().map(|t| every.as_ref().unwrap().all(&t.pts)).collect(); let solid: Vec<Vec<f32>> = all.iter().map(|t| worlds[world].one(&t.pts)).collect();
     let mut cuts = vec![]; for k in 0..all.len() { let mut by: Vec<(usize, usize)> = vec![]; let mut n = 0; for (q, v) in table[k].iter().enumerate() { if solid[k][q] <= 0.002 { continue } n += 1; let mut u = all[k].up; while let Some(x) = u { if v[x] > 0.002 { match by.iter_mut().find(|b| b.0 == x) { Some(b) => b.1 += 1, None => by.push((x, 1)) } break } u = all[x].up } }
         by.sort_by_key(|b| std::cmp::Reverse(b.1)); cuts.push(if n * 50 > table[k].len() { Some((by.first().map(|b| all[b.0].name.clone()).unwrap_or("the world".into()), n as f32 / table[k].len() as f32)) } else { None }) } for (t, c) in all.iter_mut().zip(cuts) { t.cut = c }
+    if see { let mut s = 3u32; let mut rnd = || { s ^= s << 13; s ^= s >> 17; s ^= s << 5; s as f32 / u32::MAX as f32 * 6.0 - 3.0 }; let p: Vec<P3> = (0..64).map(|_| std::array::from_fn(|_| rnd())).collect(); let v = every.as_ref().map_or(vec![], |e| e.all(&p)); let base = |n: &str| n.split(' ').next().unwrap().to_string();
+        for k in 0..all.len() { all[k].twin = (0..k).find(|&j| base(&all[j].name) == base(&all[k].name) && v.iter().all(|v| (v[j] - v[k]).abs() < 0.001)).unwrap_or(k); let up = all[k].up; let n = table[k].len(); all[k].helper = taken.contains(&all[k].d) || up.is_some_and(|u| all[u].helper || n > 0 && table[k].iter().filter(|v| v[u] > 0.002).count() * 2 > n) }
+        let twins: Vec<String> = all.iter().map(|t| base(&t.name)).collect(); for k in 0..all.len() { if !(0..all.len()).any(|j| twins[j] == twins[k] && all[j].twin != all[k].twin) { all[k].name = twins[k].clone() } } }
     // ---- which thing is at a point: the most deeply nested name whose surface is there
     let who = |p: &[P3], t: &[f32]| -> Vec<Option<usize>> { let Some(e) = &every else { return vec![None; p.len()] }; e.all(p).into_iter().zip(t).map(|(v, t)| { let near = 0.004 + t * 0.001; (0..v.len()).filter(|&k| !all[k].hole && v[k].abs() < near).max_by(|&a, &b| all[a].depth.cmp(&all[b].depth).then(v[b].abs().total_cmp(&v[a].abs()))) }).collect() };
     // ---- the view
@@ -123,13 +163,15 @@ pub fn report(l: &mut Lang, size: (usize, usize), points: &[[f32; 2]], things: b
             for i in 0..aim.len() { if !f[i].1 || mine[i][k].abs() < 0.004 + t_[i] * 0.002 { seen += 1 } else if let Some(x) = front[i] { match by.iter_mut().find(|b| b.0 == x) { Some(b) => b.1 += 1, None => by.push((x, 1)) } } } by.sort_by_key(|b| std::cmp::Reverse(b.1)); let n = aim.len().max(1) as f32;
             let _ = look[k].set((seen as f32 / n, aim.len() as f32 / kept.len().max(1) as f32, by.iter().take(2).map(|b| (all_[b.0].name.clone(), b.1 as f32 / n)).collect(), (b[0] < b[2]).then_some(b))); });
         let look: Vec<_> = look.into_iter().map(|x| x.into_inner().unwrap()).collect(); let ids: Vec<i32> = rows.iter().flat_map(|r| r.get().unwrap().0.clone()).collect();
+        if see { if !straight { return Err("--see needs a camera whose rays all start at one point and don't bend".into()) } return Ok(seen_text(&all, &look, &ids.iter().map(|&i| if i >= 0 { all[i as usize].twin as i32 } else { i }).collect::<Vec<_>>(), (gw, gh), size, &c[0], eye_world, &solid, every.as_ref(), threads)) }
         write!(out, ",\"straight\":{straight},\"eye\":{},\"world_ops\":{},\"step\":{step},\"grid\":[{gw},{gh}],\"ids\":{ids:?},\"things\":[", list(&c[0].from), g.order(&[l.shapes[world].root], false).len()).unwrap();
         for (k, t) in all.iter().enumerate() { let x = &look[k]; write!(out, "{}{{\"name\":\"{}\",\"up\":{},\"depth\":{},\"ops\":{},\"lo\":{},\"hi\":{},\"points\":{},\"hole\":{},\"cut\":{},\"seen\":{},\"in_view\":{},\"blocked\":[{}],\"screen\":{}}}", if k > 0 { "," } else { "" }, t.name, t.up.map_or("null".into(), |u| u.to_string()), t.depth, t.ops, list(&t.lo), list(&t.hi), t.pts.len(), t.hole, t.cut.as_ref().map_or("null".into(), |c| format!("[\"{}\",{:.3}]", c.0, c.1)), text(x.0), text(x.1), x.2.iter().map(|b| format!("[\"{}\",{:.3}]", b.0, b.1)).collect::<Vec<_>>().join(","), x.3.map_or("null".into(), |b| list(&b))).unwrap() }
         out.push(']');
     }
+    if see { return Ok(points.iter().map(|xy| layers(&all, *xy, &cam([xy[0] + 0.5, xy[1] + 0.5]), &worlds[world], every.as_ref())).collect::<Vec<_>>().join("\n")) }
     // ---- single pixels
     out.push_str(",\"points\":["); let roots: Vec<Id> = l.pics.iter().flat_map(|p| p.roots.iter().copied()).collect();
-    for (n, xy) in points.iter().enumerate() { let v = values(g, &l.traces, &worlds, [xy[0] + 0.5, xy[1] + 0.5]); let on = live(g, &l.traces, &roots, &v); let x = |i: Id| f32::from_bits(v[i as usize]); let hit = |t: &Trace| v[t.t as usize + 1] != 0; let at = |t: &Trace| -> P3 { std::array::from_fn(|k| x(t.from[k]) + x(t.dir[k]) * x(t.t)) };
+    for (n, xy) in points.iter().enumerate() { let v = values(g, &l.traces, &worlds, [xy[0] + 0.5, xy[1] + 0.5], &|_, _| f32::NAN); let on = live(g, &l.traces, &roots, &v); let x = |i: Id| f32::from_bits(v[i as usize]); let hit = |t: &Trace| v[t.t as usize + 1] != 0; let at = |t: &Trace| -> P3 { std::array::from_fn(|k| x(t.from[k]) + x(t.dir[k]) * x(t.t)) };
         let path = |k: Option<usize>| -> String { let mut s = vec![]; let mut u = k; while let Some(x) = u { s.push(all[x].name.clone()); u = all[x].up } s.reverse(); s.join(" > ") };
         write!(out, "{}{{\"xy\":{},\"hit\":{},\"t\":{},\"at\":{},\"facing\":{},\"thing\":\"{}\",\"rays\":[", if n > 0 { "," } else { "" }, list(xy), hit(tr), text(x(tr.t)), list(&at(tr)), list(&{ let (p, e) = (at(tr), 0.002); let q: Vec<P3> = (0..6).map(|i| { let mut q = p; q[i / 2] += if i % 2 == 0 { e } else { -e }; q }).collect(); let v = worlds[world].one(&q); let n = [v[0] - v[1], v[2] - v[3], v[4] - v[5]]; let s = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-9); n.map(|x| x / s) }), if hit(tr) { path(who(&[at(tr)], &[x(tr.t)])[0]) } else { String::new() }).unwrap();
         let mut first = true; for (j, t) in l.traces.iter().enumerate() { if j == eye || !(0..3).any(|k| on[t.t as usize + k]) { continue } let what = if hit(t) && t.shape == world { path(who(&[at(t)], &[x(t.t)])[0]) } else { String::new() }; write!(out, "{}{{\"name\":\"{}\",\"hit\":{},\"t\":{},\"far\":{},\"near\":{},\"thing\":\"{what}\"}}", if first { "" } else { "," }, t.name, hit(t), text(x(t.t)), text(x(t.far)), text(x(t.t + 2))).unwrap(); first = false }

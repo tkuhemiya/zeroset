@@ -9,6 +9,8 @@
       several old lines, then a line with only ==>, then the new lines. A blank line ends it
       END
   --undo                   put the scene back to before the last --edit
+  --see [x,y ...]          what the camera sees and doesn't, as text, and where to move it. With pixels: everything behind them
+  --set name=value ...     use another value for one of the scene's definitions, this time only
   --list [name ...]        every named thing: how much of it is seen, what hides it, where it is on screen and in the world, its colour
   --at 200,600 roof        what is at a pixel (or on a thing): its place, colour, light values, and what blocks each light ray
   --zoom 640,130,1070,340  a closer look at one area (reference pixels), or at a thing by name: --zoom goose
@@ -23,7 +25,7 @@ from PIL import Image, ImageDraw, ImageFilter
 import numpy as np
 signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # so `| head` ends this quietly
 here = os.path.dirname(os.path.abspath(__file__)); a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-a.add_argument('scene'); a.add_argument('--ref'); a.add_argument('--out'); a.add_argument('--edit', action='store_true'); a.add_argument('--undo', action='store_true'); a.add_argument('--list', nargs='*'); a.add_argument('--at', nargs='+')
+a.add_argument('scene'); a.add_argument('--ref'); a.add_argument('--out'); a.add_argument('--edit', action='store_true'); a.add_argument('--undo', action='store_true'); a.add_argument('--list', nargs='*'); a.add_argument('--at', nargs='+'); a.add_argument('--see', nargs='*'); a.add_argument('--set', nargs='+', default=[])
 a.add_argument('--picture', default='picture'); a.add_argument('--zoom'); a.add_argument('--views', nargs='+'); a.add_argument('--pick', nargs='+', default=[]); a.add_argument('--height', type=int, default=750); a.add_argument('--note', default=''); a.add_argument('--times', nargs='+'); a.add_argument('--shape'); a.add_argument('--overlay', action='store_true', help=argparse.SUPPRESS); a.add_argument('--fit', nargs='+')
 o = a.parse_args(); mind = os.path.join(here, 'target/try.json'); kept = json.load(open(mind)) if os.path.exists(mind) else {}; mine = kept.setdefault(os.path.abspath(o.scene), {})
 if o.shape and not o.ref: mine.pop('ref', None)  # back to a design of your own
@@ -79,7 +81,7 @@ if o.edit:
 
 # ---- running the engine
 exe = os.path.join(here, 'target/release/look-spike'); raw = os.path.join(o.out, 'raw.png'); size = lambda h: (round(W * h / H), h)
-def run(*more, size, out=None): return subprocess.Popen([exe, o.scene, '--size', f'{size[0]}x{size[1]}', '--quiet', *(['--out', out] if out else []), *more], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+def run(*more, size, out=None): return subprocess.Popen([exe, o.scene, '--size', f'{size[0]}x{size[1]}', '--quiet', *(x for s in o.set for x in ('--set', s)), *(['--out', out] if out else []), *more], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 def wait(p, what=''):
     try: said, wrong = p.communicate(timeout=120)
     except subprocess.TimeoutExpired: p.kill(); sys.exit('STOPPED: over 2 minutes. Something in the scene is far too costly.')
@@ -104,6 +106,7 @@ def trouble(t):
 def box(t, k):  # on screen, in reference pixels
     return [round(v * k) for v in t['screen']] if t['screen'] else None
 
+if o.see is not None: print(wait(run('--picture', o.picture, '--see', *([';'.join(o.see)] if o.see else []), size=(W, H)))); sys.exit()
 if o.at:
     j = facts('all'); k = W / j['size'][0]; T = j['things']; gw, gh = j['grid']; spots = []
     for p in o.at:

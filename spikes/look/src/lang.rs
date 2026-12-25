@@ -4,7 +4,7 @@ use crate::store::HashMap;
 use crate::graph::{Op::*, *};
 use std::{collections::BTreeMap, rc::Rc};
 #[derive(Clone, Debug, PartialEq)]
-enum T { Num(f32), Id(String), Sym(&'static str) }
+enum T { Num(f32), Id(String), Text(String), Sym(&'static str) }
 #[derive(Clone, Debug)]
 struct Tok { t: T, line: usize, first: bool, top: bool }
 #[derive(Debug)]
@@ -23,8 +23,9 @@ fn lex(s: &str) -> R<Vec<Tok>> {
         while i < b.len() { if b[i] == b'#' { break } if b[i].is_ascii_whitespace() { i += 1; continue }
             let st = i; let t = if b[i].is_ascii_digit() { while i < b.len() && (b[i].is_ascii_digit() || (b[i] == b'.' && b.get(i + 1).map_or(false, |c| c.is_ascii_digit()))) { i += 1 } T::Num(l[st..i].parse().unwrap()) }
                 else if b[i].is_ascii_alphabetic() { while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1 } let w = &l[st..i]; match SYMS.iter().find(|s| **s == w) { Some(s) => T::Sym(s), None => T::Id(w.into()) } }
+                else if b[i] == b'"' { let n = l[st + 1..].find('"').ok_or(format!("line {}: this text has no closing quote", ln + 1))?; i = st + n + 2; T::Text(l[st + 1..st + 1 + n].into()) }
                 else { let y = SYMS.iter().find(|y| l[i..].starts_with(**y)).ok_or(format!("line {}: unexpected `{}`", ln + 1, &l[i..]))?; i += y.len(); T::Sym(y) };
-            out.push(Tok { t, line: ln + 1, first, top: st == 0 }); first = false } }
+            let top = st == 0 && !matches!(t, T::Sym(")" | "]" | "}")); out.push(Tok { t, line: ln + 1, first, top }); first = false } }
     Ok(out)
 }
 struct Pr { t: Vec<Tok>, i: usize }
@@ -58,7 +59,7 @@ impl Pr {
         if self.eat("(") { let e = self.expr()?; self.want(")")?; return Ok(e) }
         if self.eat("[") { let mut v = vec![]; while !self.eat("]") { v.push(self.expr()?); if !self.is("]") { self.want(",")? } } return Ok(E::List(v)) }
         if self.eat("{") { let mut v = vec![]; while !self.eat("}") { if self.eat("...") { v.push((None, self.expr()?)) } else { let n = self.id()?; let e = if self.eat(":") { self.expr()? } else { E::Var(n.clone(), ln) }; v.push((Some(n), e)) } if !self.is("}") { self.want(",")? } } return Ok(E::Rec(v)) }
-        match self.t.get(self.i).map(|k| (k.t.clone(), k.top)) { Some((T::Num(x), _)) => { self.i += 1; Ok(E::Num(x)) } Some((T::Id(s), false)) => { self.i += 1; Ok(E::Var(s, ln)) } _ => Err(format!("line {ln}: expected a value")) } }
+        match self.t.get(self.i).map(|k| (k.t.clone(), k.top)) { Some((T::Num(x), _)) => { self.i += 1; Ok(E::Num(x)) } Some((T::Text(s), _)) => { self.i += 1; Ok(E::List(s.chars().map(|c| E::Num(c as u32 as f32)).collect())) } Some((T::Id(s), false)) => { self.i += 1; Ok(E::Var(s, ln)) } _ => Err(format!("line {ln}: expected a value")) } }
 }
 /// A scene's own name for a shape, met while working out a world: its distance in terms of P, whether it is painted, and what it is inside.
 pub struct Named { pub name: String, pub up: Option<usize>, pub d: Id, pub painted: bool }

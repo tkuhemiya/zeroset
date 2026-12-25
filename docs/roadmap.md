@@ -13,8 +13,8 @@ This project is a language, and a compiler that turns it into images, video and 
 | 3 | **The compiler never changes the meaning.** | Any visible difference from the slow, exact version. | close: under 1% of pixels differ |
 | 4 | **An edit is nearly instant.** | It misses the speed targets below. | failing: 216 ms to move an object, target 50 ms |
 | 5 | **The language is small and hard to get wrong.** | It doesn't fit in one short guide, or code written from that guide often fails to compile. | partly: a small model that read the guide and two examples got 1 error in 82 tries, but its code was clumsy where the library had gaps |
-| 6 | **The compiler explains itself:** where an error is and how to fix it, why a pixel looks as it does, what makes a scene slow. | Someone has to guess, or write their own script to find out. | partly: doesn't say what's slow |
-| 7 | **Anything a program works out can come out as text,** in the language's own notation. | A named value can't be printed, or its text can't be pasted back into a program. | partly: `--print` works for values, not for finished pixels |
+| 6 | **The compiler explains itself:** where an error is and how to fix it, why a pixel looks as it does, what makes a scene slow. | Someone has to guess, or write their own script to find out. | partly: says what is hidden, why, and where to look from. Doesn't say what's slow |
+| 7 | **Anything a program works out can come out as text,** in the language's own notation. | A named value can't be printed, or its text can't be pasted back into a program. | yes for values, functions, finished pixels, and what the camera sees. Not yet for video |
 
 Every test run of the language names the requirement it tests.
 
@@ -65,6 +65,19 @@ Changing the light's colour costs almost a full render today, although no ray ch
 |---|---|---|
 | 1080p | 30 fps | 11-13 fps |
 | 540p draft | 300 fps | 73-79 fps |
+
+## Primitives
+
+A primitive is something the compiler knows about, not a library function. It earns its place only if knowing about it makes a picture faster or possible, and it's never an object. Balls, cars, letters and lamps stay in the library.
+
+- **There today:** `trace` (follow a ray), `slope` (which way a surface faces), `store` (keep a picture for later steps), `known` (promise a fact) and `fold`.
+- **Proposed, not built:**
+  1. **`gather`,** a sum along a ray, for fog, smoke, fire, glow and cloudy plastic. Today each is a hand-written loop with a fixed 12 or 24 steps, even through empty air.
+  2. **`copies`,** many of one thing in different places. A world can join only 128 parts today, so grass, crowds and leaves need tricks.
+  3. **`place`,** move, turn and size. Written as plain math today. If the compiler knew them, it could tell that a moved thing is otherwise unchanged, which the 50 ms move target needs.
+  4. **Light kept apart from surfaces,** so changing a lamp follows no ray again. That's the 100 ms sun target.
+
+Each is built only with a before and after timing on a test scene.
 
 ## Open decisions
 
