@@ -17,6 +17,8 @@ Use `-C target-cpu=x86-64-v3` for the AVX2 build.
 | `render-spike y4m --frames 90` | Raw video on stdout |
 | `micro` | Interpreter against compiled code |
 
-Flags: `--draft`, `--h 540`, `--threads N`, `--cam orbit|still`, `--keep` (redraw only the tiles that changed), `--grid` (world grid in place of tile lists), `--base` (grid with every later improvement off), `--noprune` (brute force; needs `--grid`). Building with `--features stats` adds time per stage.
+Flags: `--draft`, `--h 540`, `--threads N`, `--cam orbit|still`, `--keep` (redraw only the tiles that changed), `--share 0.25` (with `--keep`: redraw that share of tiles instead), `--carry` (reuse shadow results from the last frame), `--carry-colour` (reuse whole colours, slower), `--speed 5` (faster camera), `--untidy` (older normals and edge smoothing), `--grid` (world grid in place of tile lists), `--base` (grid with every later improvement off), `--noprune` (brute force; needs `--grid`). Building with `--features stats` adds time per stage.
 
 `e2e.sh` renders and encodes together. It needs `SvtAv1EncApp`, built from https://gitlab.com/AOMediaCodec/SVT-AV1 (4.3.0 was used here).
+
+`flicker.py a.y4m b.y4m` compares two 1080p clips frame by frame and needs numpy.

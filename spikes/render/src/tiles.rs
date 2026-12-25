@@ -135,7 +135,7 @@ pub fn lit(sc: &Scene, obs: &Objs, list: &[(f32, u32)], o: &[F; 3], d: &[F; 3], 
     v.simd_max(s(0.0))
 }
 /// Shape (material) id and normal, one evaluation group per distinct shape in the packet.
-pub fn surface(sc: &Scene, obs: &Objs, p: &[F; 3], e: F, oid: U) -> (U, [F; 3]) {
+pub fn surface(sc: &Scene, obs: &Objs, p: &[F; 3], e: F, oid: U, exact: bool) -> (U, [F; 3]) {
     let (mut id, mut n) = (U::splat(u32::MAX), [s(0.0); 3]);
     let mut todo = oid.simd_ne(U::splat(u32::MAX)).to_bitmask();
     while todo != 0 {
@@ -146,6 +146,15 @@ pub fn surface(sc: &Scene, obs: &Objs, p: &[F; 3], e: F, oid: U) -> (U, [F; 3]) 
         let tp = &sc.tape[ob.tape.clone()];
         let ev = |x: F, y: F, z: F| if ob.kind == Kind::Merge { eval(tp, &sc.prims, x, y, z) } else { eval_first(tp, &sc.prims, x, y, z) };
         id = m.select(if ob.kind == Kind::Merge { eval_id(tp, &sc.prims, p[0], p[1], p[2]).1 } else { U::splat(ob.prim) }, id);
+        if ob.kind != Kind::Merge && exact {
+            let q = local(ob, p, true); let pr = &sc.prims[ob.prim as usize].s;
+            let g = grad(ob.kind, pr, q);
+            use std::simd::StdFloat;
+            let l = s(1.0) / (g[0] * g[0] + g[1] * g[1] + g[2] * g[2] + s(1e-20)).sqrt();
+            let w: [F; 3] = if ob.rot { std::array::from_fn(|k| g[0] * s(ob.m[k]) + g[1] * s(ob.m[3 + k]) + g[2] * s(ob.m[6 + k])) } else { g };
+            for k in 0..3 { n[k] = m.select(w[k] * l, n[k]) }
+            continue;
+        }
         let (a, b, c, d) = (ev(p[0] + e, p[1] - e, p[2] - e), ev(p[0] - e, p[1] - e, p[2] + e), ev(p[0] - e, p[1] + e, p[2] - e), ev(p[0] + e, p[1] + e, p[2] + e));
         let g = [a - b - c + d, c + d - a - b, b + d - a - c];
         use std::simd::StdFloat;
@@ -153,4 +162,25 @@ pub fn surface(sc: &Scene, obs: &Objs, p: &[F; 3], e: F, oid: U) -> (U, [F; 3]) 
         for k in 0..3 { n[k] = m.select(g[k] * l, n[k]) }
     }
     (id, n)
+}
+
+/// Direction of steepest increase, in closed form, for a point at or just outside the surface.
+#[inline(always)]
+fn grad(k: Kind, h: &[f32; 4], p: [F; 3]) -> [F; 3] {
+    use std::simd::StdFloat;
+    let o = s(0.0);
+    let len = |a: F, b: F| (a * a + b * b + s(1e-20)).sqrt();
+    // Outside: towards the point from the nearest one on the core shape. Inside the core: the nearest face.
+    let pick = |q: [F; 3], sg: [F; 3]| -> [F; 3] {
+        let top = q[0].simd_max(q[1]).simd_max(q[2]);
+        let out = top.simd_gt(o);
+        std::array::from_fn(|k| out.select(q[k].simd_max(o), q[k].simd_ge(top).select(s(1.0), o)) * s(1.0).copysign(sg[k]))
+    };
+    match k {
+        Kind::Box => pick([p[0].abs() - s(h[0]), p[1].abs() - s(h[1]), p[2].abs() - s(h[2])], p),
+        Kind::Sphere | Kind::Merge => p,
+        Kind::Cyl => { let r = len(p[0], p[2]); let g = pick([r - s(h[0]), p[1].abs() - s(h[1]), s(-1e9)], [r, p[1], o]); [g[0] * p[0] / r, g[1], g[0] * p[2] / r] }
+        Kind::Capsule => [p[0], p[1] - p[1].simd_max(s(-h[1])).simd_min(s(h[1])), p[2]],
+        Kind::Torus => { let r = len(p[0], p[2]); let q = (r - s(h[0])) / r; [p[0] * q, p[1], p[2] * q] }
+    }
 }
