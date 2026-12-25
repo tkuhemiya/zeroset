@@ -20,6 +20,15 @@ sin = known(x =>
   let y = f * (8 - 16 * abs(f))
   y + 0.225 * (y * abs(y) - y), { low: -1.01, high: 1.01, steep: 1.02, bend: 1 })
 cos = x => sin(x + pi / 2)
+# the angle of a direction [x, y], from -pi to pi: 0 along x, a quarter turn along y
+angle_of = v =>
+  let a = abs(v)
+  let t = min(a) / max(max(a), 0.000001)
+  let s = t * t
+  let r = t * (0.9998660 - s * (0.3302995 - s * (0.1801410 - s * (0.0851330 - s * 0.0208351))))
+  let q = if a.y > a.x then pi / 2 - r else r
+  let h = if v.x < 0 then pi - q else q
+  if v.y < 0 then -h else h
 turn = (a, u) => let c = cos(a) let s = sin(a) [c * u.x - s * u.y, s * u.x + c * u.y]
 
 # ---- noise
@@ -77,6 +86,15 @@ cut = b => a => p => max(a(p), -b(p))
 # a raised pattern that follows a surface: `mark(p)` is a flat shape's distance, `skin` the body it lies on
 raised = (mark, skin, high = 0.03) => p => max(mark(p), abs(skin(p)) - high)
 
+# a wire wound around the y axis, `gap` apart, with its middle at 0
+coil = (r, thick, gap, turns) => p =>
+  let far = length(p.xz)
+  let a = angle_of(p.xz) / (2 * pi)
+  let k = clamp(round(p.y / gap - a), -floor(turns / 2 + a), floor(turns / 2 - a))
+  let up = (p.y - gap * (k + a)) * clamp(2 * far / r)
+  let end = w => length(p - [r * cos(w), gap * w / (2 * pi), r * sin(w)])
+  (min(length([far - r, up]), min(end(pi * turns), end(-pi * turns))) - thick) * 0.85
+
 # ---- curved bodies
 # a smooth line through a few points, left to right: curve([[0, 1], [2, 3], [5, 0]])(x) gives y. It is flat beyond both ends.
 # `round` is how wide each corner is rounded: small gives creases, large gives long sweeps that pass a little inside the corners.
@@ -102,6 +120,12 @@ paint = look => shape => p => { d: shape(p), look }
 matte = color => at => { color, rough: 1, mirror: 0, glow: [0, 0, 0], n: at.n }
 over = (amount, top) => under => at => let t = amount(at) let a = under(at) let b = top(at)
   { color: mix(a.color, b.color, t), rough: mix(a.rough, b.rough, t), mirror: mix(a.mirror, b.mirror, t), glow: mix(a.glow, b.glow, t), n: mix(a.n, b.n, t) }
+# put a mark on a surface: `flat` is a flat shape as seen from the side `from` points to, `top` the mark's own look
+stamp = (flat, top, from = [0, 0, 1], edge = 0.002) =>
+  let f = normalize(from)
+  let right = if abs(f.y) > 0.99 then [1, 0, 0] else normalize([f.z, 0, -f.x])
+  let up = cross(f, right)
+  over(at => if dot(at.n, f) > 0.3 then clamp(0.5 - flat([dot(at.p, right), dot(at.p, up)]) / edge) else 0, top)
 glowing = light => under => at => { ...under(at), glow: light(at) }
 join = b => a => p => let x = a(p) let y = b(p) if x.d < y.d then x else y
 

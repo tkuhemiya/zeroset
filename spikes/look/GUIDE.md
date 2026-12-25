@@ -17,13 +17,14 @@ fold(points, 0, (so_far, p) => so_far + p.x)   the same, over the items of a lis
 ```
 
 - Built in: `+ - * / ^` (whole powers), `< > <= >=`, `and or not`, `abs sqrt floor round min max sum`, and `width height time`.
-- In the library: `dot length normalize clamp mix fract smooth(from, to, x) sin cos turn(angle, [x, y]) hash2([x, y]) noise2([x, y]) layers(count, noise2)([x, y])`. `decay(x)` is e to the x, for x at or below 0.
+- In the library: `dot length normalize clamp mix fract smooth(from, to, x) sin cos turn(angle, [x, y]) angle_of([x, y]) hash2([x, y]) noise2([x, y]) layers(count, noise2)([x, y])`. `decay(x)` is e to the x, for x at or below 0.
 - Comments start with `#`. Definitions can be in any order.
 
 ## Traps
 
 - **A bracket after a value on the same line is a call.** Write `let u = f(a); (b + c) * u`, with a `;`, or start a new line.
 - **A line that starts with `-` continues the line above.** Use `;` or put it on the same line.
+- **Every second one, or every third:** the remainder of `i` divided by 3 is `i - 3 * floor(i / 3)`.
 - There is no `==`, `%`, `.5` (write `0.5`), `1e-3`, or `v[0]` (write `v.x`). `max(list)` and `min(list)` do work.
 - Names can't start with `_`. Redefining a library name such as `ring` or `move` also changes it inside the library, so pick your own names.
 - **`q => a |> f` pipes `a`, not the function.** To add layers to a background, give it a name first, or put brackets around it: `(q => a) |> lay(...)`.
@@ -56,11 +57,24 @@ picture = painted(canvas
 
 Here y goes up. A shape takes a 3D point and gives a distance. `paint` gives it a look, and `join` puts painted shapes together. `scenes/islands.zs` is a full example with fog, glow, water and trees.
 
-- **Shapes:** `ball(r)`, `egg([x, y, z])`, `block([x, y, z], round)`, `rod(r, h)`, `ring(big, r)`, and `line(a, b, r)` and `path(points, r)` with 3D points. Sizes are from the middle, so `block([1, 1, 1])` is 2 wide, and `round` is added on the outside.
+- **Shapes:** `ball(r)`, `egg([x, y, z])`, `block([x, y, z], round)`, `rod(r, h)`, `ring(big, r)`, `coil(r, thick, gap, turns)` for springs and wire, and `line(a, b, r)` and `path(points, r)` with 3D points. Sizes are from the middle, so `block([1, 1, 1])` is 2 wide, and `round` is added on the outside.
 - **From flat shapes:** `extrude(flat, half_depth, round)` pushes a flat shape such as `polygon` out along z. `lathe(flat)` spins it around the y axis, with x as the distance from the axis.
 - **Combining:** `a |> blend(k, b)` melts two shapes together, which suits bodies and necks. `cut(b)` takes one away. `any([shapes])` puts unpainted shapes together.
 - **Placing:** `move([x, y, z])`, `spin(angle)` around y, `tilt(angle)` around z, `nod(angle)` around x, `grown(size)`, or `scaled(size)` for painted things, `mirrored` (a copy on both sides of x = 0).
 - **Looks:** a look is a function of `at`, which has the position `at.p` the direction the surface faces `at.n`, and the direction of the ray that found it `at.dir`. So `at => matte(mix(a, b, grain(0.2)(at.p.xy)))(at)` paints a texture. `glowing(at => color)` gives off light. A painted group can be moved as one thing.
+- **Windows, stickers, letters, stripes: `stamp`.** Draw them as flat shapes and put them on a look, one after the other. Don't test positions with `if` inside a look. `from` is the side they are seen from, `[0, 0, 1]` if you leave it out, and each mark has a look of its own.
+
+```scene
+glass = polygon([[-0.7, 0.05], [0.5, 0.05], [0.15, 0.5], [-0.6, 0.5]], 0.03)
+paper = matte([0.7, 0.66, 0.5])
+  |> stamp(glass |> rim(0.03), matte([0.03, 0.03, 0.04]))
+  |> stamp(glass, matte([0.05, 0.35, 0.4]))
+  |> stamp(disc([0, 0], 0.3), matte([0.9, 0.02, 0.3]), [1, 0, 0])
+  |> stamp(line([-0.6, 0], [0.6, 0], 0.08), matte([0.03, 0.03, 0.04]), [0, 1, 0])
+toy = block([1, 0.6, 0.5], 0.1) |> paint(paper)
+picture = colours(toy, camera([2.6, 1.8, 5], [0, 0, 0], 3))
+```
+
 - **Colour or glow?** A look's `color` is multiplied by the light, so a warm colour under blue light turns grey. Its `glow` is added after the light and stays as you wrote it.
 - **Light in the air:** `shaft(tip, wide, bottom, thick)(ray, depth)` is a beam that widens downwards. `scenes/barn.zs` shows how.
 - **A light needs a clear path.** If you aim shadow rays at a lamp, aim at a point outside the solid lamp, or the lamp blocks its own light.
@@ -192,6 +206,7 @@ A program is a set of named values, and a picture is only one way to see them. `
 target/release/look-spike scenes/frosted.zs --size 600x600 --print 'view([300, 300])' --print 'list(5, i => barrel([i * 0.3, 1, 0]))'
 ```
 
+- `--print stamp` shows a function's definition and what it's for, from your scene or the library.
 - `list(count, i => ...)` makes a table: a value for each `i`, counting from 0.
 - `--time 1.5` asks at that moment.
 - A distance below 0 is inside the shape. `trace` says where a ray lands.

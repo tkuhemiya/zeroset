@@ -159,6 +159,8 @@ impl Lang {
     /// Work out one expression that may use every name of the scene.
     pub fn answer(&mut self, src: &str) -> R<V> { self.names()?; let tag = |e: String| if e.starts_with("line 1000") { e } else { format!("in `{src}`: {}", e.split_once(": ").map_or(&*e, |x| x.1)) }; let mut p = Pr { t: lex(&format!(" {}", src.replace('\n', " "))).map_err(tag)?, i: 0 }; let e = p.expr().map_err(tag)?; if p.i < p.t.len() { return Err(format!("in `{src}`: there is something left over after the first value")) }
         let mut lost = vec![]; self.unknown(&e, &mut vec![], &mut lost); if let Some(e) = lost.pop() { return Err(tag(e)) } self.ev(&e, &None).map_err(tag) }
+    /// Does this name stand for a function?
+    pub fn is_function(&mut self, name: &str) -> bool { self.global.contains_key(name) && matches!(self.global(name, 0), Ok(V::F(_) | V::Fact(..) | V::Pick(..))) }
     /// Every number in a value.
     pub fn numbers(v: &V) -> Vec<Id> { let mut f = vec![]; Self::flat(v, "", &mut f); f.into_iter().map(|x| x.1).collect() }
     /// A value written the way the language writes it. `x`: what each number came out as.
@@ -169,7 +171,8 @@ impl Lang {
         V::F(c) => format!("({}) => ...", c.p.iter().map(|p| if p.1.is_some() { format!("{} = ...", p.0) } else { p.0.clone() }).collect::<Vec<_>>().join(", ")), V::Fact(f, _) => self.write(f, x, deep), V::Pick(_, a, _) => self.write(a, x, deep), V::B(n) => n.to_string(), V::Pic(_) => "(pixel) => ...".into() } }
     fn truth(&self, i: Id) -> bool { match self.g.ops[i as usize] { Lt(..) | And(..) | Or(..) | Not(_) | Hit(_, 1) => true, Sel(_, a, b) => self.truth(a) || self.truth(b), _ => false } }
     /// Run the program: `picture` is stored as the last picture.
-    pub fn run(&mut self, name: &str) -> R<()> { self.names()?; let p = self.global(name, 0)?; self.call(&V::B("store"), vec![(None, p)], 0)?; Ok(()) }
+    pub fn run(&mut self, name: &str) -> R<()> { self.names()?; let p = self.global(name, 0)?; self.call(&V::B("store"), vec![(None, p)], 0)?; let last = self.pics.last().unwrap(); let n = last.roots.len(); if n == 3 { return Ok(()) }
+        let has = |k: &str| last.keys.iter().any(|x| x.0.starts_with(k)); Err(if has(".from") && has(".dir") { format!("`{name}` is a camera, not a picture. Say what it should show, as in `my_picture = render({name}, shot)`, with the same `shot` your main picture uses") } else if has(".color") { format!("`{name}` still has {n} values for each pixel, and a picture must be three colours. Finish it with `film()`, or take `.color`") } else { format!("`{name}` gives {n} values for each pixel, and a picture must give three: [red, green, blue]") }) }
 }
 fn rebuild(pre: &str, keys: &[(String, usize)], vals: &HashMap<String, Id>) -> V {
     if let Some(&i) = vals.get(pre) { return V::N(i) }

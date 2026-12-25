@@ -91,3 +91,14 @@ The first real glass scene drew 17% of its pixels wrong. Three faults, all fixed
 - [Cheaper stand-ins for distance functions](https://perso.liris.cnrs.fr/eric.galin/Articles/2025-lod.pdf): best lead for forests and far detail. Not tested.
 - [Lipschitz Pruning](https://wbrbr.org/publications/LipschitzPruning/): shorter formulas per region of space.
 - [Lean 4](https://github.com/leanprover/lean4): swaps slow definitions for proven faster ones. A model for adding speed rules in our library.
+
+## Third hatchback: what the language lacked
+
+A fresh small model, the same picture, 82 tries. Its car was still rough, but only one try failed to compile. The rest showed what the language and compiler lacked:
+
+- **No way to put a flat drawing on a surface.** It wrote one 30-branch `if` chain that tested positions, repeating the same side test ten times. `stamp` now does this with flat shapes.
+- **No angle function,** so no spring, only stacked rings. `angle_of` and `coil` now exist.
+- **Silent blank pictures.** Its rays stopped before they reached the car. The compiler now says when every pixel is the same colour.
+- **An error that named the symptom.** A camera given as a picture was told "this gives 6 values". It now says that it is a camera and how to use it.
+- **It had to read the library to learn what helpers take.** `--print name` now shows a definition with its comment.
+- **A distance that changes too fast still tears.** The first `coil` was wrong near its middle, and `check.py` caught it. `scenes/checks/marks.zs` keeps watch.

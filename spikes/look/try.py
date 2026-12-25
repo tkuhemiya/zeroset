@@ -84,6 +84,7 @@ def wait(p, what=''):
     try: said, wrong = p.communicate(timeout=120)
     except subprocess.TimeoutExpired: p.kill(); sys.exit('STOPPED: over 2 minutes. Something in the scene is far too costly.')
     if p.returncode: sys.exit(f'DID NOT DRAW {what}\n' + wrong.strip()[-1500:])
+    if 'note:' in wrong: print(wrong.strip())
     return said
 def facts(what, h=750): return json.loads(wait(run('--picture', o.picture, '--ask', what, size=size(h))))
 def under(things, k): return [i for i in range(len(things)) if k in chain(things, i)]
