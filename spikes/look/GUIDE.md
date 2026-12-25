@@ -196,14 +196,6 @@ Ask for facts before you guess from a picture:
 
 Pictures are for judging how it looks. Facts are for finding out where things are and why light does what it does. Names come from your definitions, so give things names worth reading.
 
-### Your own design
-
-Most scenes start from an idea or a description, not a picture. Before the first line, write down as comments at the top of the scene: what it is, the mood, three or four main colours, where the light comes from, and the one thing people should see first. After every few tries, look at the picture as a stranger would, and ask which of those it misses.
-
-1. Big shapes in grey, from several sides, until the outline alone says what it is.
-2. Camera and light. One bright side, one dark side, and the main thing brightest or most colourful.
-3. Colours and materials, then details.
-
 ### Matching a picture (only when you have one)
 
 Start with `--ref picture.webp --out folder` instead of `--shape`. To let go of the picture later and carry on freely, give `--shape` again.
