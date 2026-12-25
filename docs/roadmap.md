@@ -80,9 +80,11 @@ Each one answers a question about a formula that the formula can't answer cheapl
 | What is it on average? | **`average`**, proposed | soft shadows, blur from movement or focus, rough mirrors, smooth edges |
 | What was it before? | `store`, and **the last frame**, proposed for video | glow and blur; later water, smoke and trails |
 
-`fold` repeats, and `known` promises a fact. **`copies`** (many of one thing) is also proposed: a world can join only 128 parts today.
+`fold` repeats, and `known` promises a fact.
 
 A new one is built only if no combination of the others does the job, with a timing before and after.
+
+**`copies` is not needed.** Many of one thing is a function called many times, or one that calls itself. The compiler sees that the formulas differ only in their numbers and handles them in groups, so a world can hold thousands. `scenes/checks/many.zs` has 256 beads, each in its own colour, and a tree that calls itself.
 
 **Dropped after measuring:** `place` (move, turn, size). When an object moves, reading and analysing the scene takes about 14 of 220 ms, so knowing about moves would save almost nothing. **Light kept apart from surfaces** needed no primitive: the compiler now remembers what each ray found, by itself.
 

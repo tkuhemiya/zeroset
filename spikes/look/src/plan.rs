@@ -20,24 +20,26 @@ pub struct Cell { pub keys: Code, pub nkeys: usize, pub code: Code, pub rest: Co
 /// `base`: where the shared program leaves this part's value. `gate`: a cheap value and the test for when it will do.
 /// `guide`: proven never to reach zero, so it only limits steps.
 pub struct Term { pub walled: Option<Code>, pub region: Option<usize>, pub wide: Option<Code>, pub base: Option<usize>, pub bend: Option<usize>, pub core: Option<usize>, pub group: Option<usize>, pub gate: Option<Code>, pub guide: bool, pub lo: [f32; 3], pub hi: [f32; 3], pub code: Code, pub inv: f32, pub steep: f32, pub axes: [f32; 3], pub proven: bool }
-pub struct Ray { pub j: usize, pub level: usize, pub shape: usize, pub args: [usize; 8], pub hits: usize, pub active: Vec<(usize, bool)>, terms: HashMap<Id, usize>, pub outs: Vec<(Id, usize)>, surf: Vec<OnceLock<Code>>, pub has_soft: bool }
+pub struct Ray { pub j: usize, pub level: usize, pub shape: usize, pub args: [usize; 8], pub hits: usize, pub active: Vec<(usize, bool)>, unions: Vec<u128>, pub outs: Vec<(Id, usize)>, surf: Vec<OnceLock<Code>>, pub has_soft: bool }
 pub struct Plan { pub g: Arc<G>, pub used: Vec<Id>, depth: Vec<usize>, lits: Vec<Option<Vec<(Id, bool)>>>, pub slot: HashMap<Id, usize>, pub slots: usize, front: HashMap<Id, usize>, pub rays: Vec<Ray>, outs: Vec<Vec<Id>>, pub masks: Vec<Vec<(Id, usize)>>, variants: Vec<Mutex<HashMap<u64, Arc<Code>>>>, pub roots: Vec<usize>, pub stages: usize, pub compile_ns: AtomicU64, pub programs: AtomicUsize }
 
-fn leaves(g: &G, t: &HashMap<Id, usize>, i: Id, out: &mut Vec<usize>) -> bool { if let Some(&k) = t.get(&i) { out.push(k); return true } if let Min(a, b) = g.ops[i as usize] { leaves(g, t, a, out) && leaves(g, t, b, out) } else if let Some((_, _, m)) = g.gate(i) { leaves(g, t, m, out) } else { false } }
+/// Which parts of the union each formula is made of, one bit for each, or 0 if it's anything else than a union.
+fn unions(g: &G, t: &HashMap<Id, usize>) -> Vec<u128> { let mut u = vec![0u128; g.ops.len()]; for i in 0..u.len() { u[i] = if let Some(&k) = t.get(&(i as Id)) { 1 << k } else if let Min(a, b) = g.ops[i] { let (a, b) = (u[a as usize], u[b as usize]); if a != 0 && b != 0 { a | b } else { 0 } } else if let Some((_, _, m)) = g.gate(i as Id) { u[m as usize] } else { 0 } } u }
 fn literal(g: &G, c: Id, yes: bool, out: &mut Vec<(Id, bool)>) { match (g.ops[c as usize], yes) { (Not(a), _) => literal(g, a, !yes, out), (And(a, b), true) | (Or(a, b), false) => { literal(g, a, yes, out); literal(g, b, yes, out) } _ => if !out.contains(&(c, yes)) { out.push((c, yes)) } } }
 
 impl Plan {
     /// Where each ray lands, which part of the union is it on?
     pub fn lands(l: &mut Lang) -> Vec<(HashMap<Id, usize>, usize)> {
         let mut terms: Vec<HashMap<Id, usize>> = vec![]; let mut counts = vec![];
-        for j in 0..l.traces.len() { let (shape, from, dir, t) = { let t = &l.traces[j]; (t.shape, t.from, t.dir, t.t) }; let at: [Id; 3] = std::array::from_fn(|k| { let m = l.g.mul(dir[k], t); l.g.add(from[k], m) }); let parts = l.g.parts(l.shapes[shape].root); let flat: Vec<Id> = parts.iter().flat_map(|p| [p.0, p.1]).collect(); let ids = l.g.at(&flat, at); let mut m = HashMap::default(); for (k, i) in ids.into_iter().enumerate() { m.entry(i).or_insert(k / 2); } counts.push(parts.len()); terms.push(m) } terms.into_iter().zip(counts).collect()
+        for j in 0..l.traces.len() { let (shape, from, dir, t) = { let t = &l.traces[j]; (t.shape, t.from, t.dir, t.t) }; let at: [Id; 3] = std::array::from_fn(|k| { let m = l.g.mul(dir[k], t); l.g.add(from[k], m) }); let parts = l.g.groups(l.shapes[shape].root, crate::snap::PARTS); let (flat, of): (Vec<Id>, Vec<usize>) = parts.iter().enumerate().flat_map(|(k, p)| p.1.iter().flat_map(move |p| [(p.0, k), (p.1, k)])).unzip(); let ids = l.g.at(&flat, at); let mut m = HashMap::default(); for (i, k) in ids.into_iter().zip(of) { m.entry(i).or_insert(k); } counts.push(parts.len()); terms.push(m) } terms.into_iter().zip(counts).collect()
     }
     pub fn new(traces: &[Trace], g: &Arc<G>, lands: &[(HashMap<Id, usize>, usize)], roots: &[Id]) -> Plan {
         let g = g.clone(); let n = g.ops.len();
         let mut depth = vec![0usize; n]; let level = |depth: &Vec<usize>, j: usize| { let t = &traces[j]; t.from.iter().chain(&t.dir).chain([&t.far, &t.soft]).map(|&i| depth[i as usize]).max().unwrap() };
         for i in 0..n { depth[i] = match g.ops[i] { Hit(j, _) => level(&depth, j as usize) + 1, o => o.args().into_iter().flatten().map(|a| depth[a as usize]).max().unwrap_or(0) } }
         // choices settled by knowing the part that was hit
-        let settles = |i: Id| -> Option<usize> { let (a, b) = match g.ops[i as usize] { Lt(a, b) | Min(a, b) => (a, b), _ => return None }; (0..lands.len()).find(|&j| { let mut v = vec![]; leaves(&g, &lands[j].0, a, &mut v) && leaves(&g, &lands[j].0, b, &mut v) }) };
+        let made: Vec<Vec<u128>> = lands.iter().map(|l| unions(&g, &l.0)).collect();
+        let settles = |i: Id| -> Option<usize> { let (a, b) = match g.ops[i as usize] { Lt(a, b) | Min(a, b) => (a, b), _ => return None }; (0..lands.len()).find(|&j| made[j][a as usize] != 0 && made[j][b as usize] != 0) };
         let mut front = HashMap::default();
         for i in 0..n as Id { let j = match g.ops[i as usize] { Sel(c, ..) => settles(c), Min(..) => settles(i), _ => None }; if let Some(j) = j { if depth[i as usize] == level(&depth, j) + 1 { front.insert(i, j); } } }
         // under which conditions is each value needed at all?
@@ -58,7 +60,7 @@ impl Plan {
         used.sort(); used.dedup(); p.stages = 1 + used.iter().map(|&j| level(&p.depth, j) + 1).max().unwrap_or(0);
         for j in used { let t = &traces[j]; let lv = level(&p.depth, j); let sl = |i: Id| p.slot[&i];
             let active = p.lits[t.t as usize].as_ref().unwrap().iter().filter(|(c, _)| p.depth[*c as usize] <= lv).map(|&(c, y)| (sl(c), y)).collect();
-            let nt = lands[j].1; p.rays.push(Ray { j, level: lv, shape: t.shape, args: [sl(t.from[0]), sl(t.from[1]), sl(t.from[2]), sl(t.dir[0]), sl(t.dir[1]), sl(t.dir[2]), sl(t.far), sl(t.soft)], hits: sl(t.t), active, terms: lands[j].0.clone(), outs: surf[j].clone(), surf: (0..nt).map(|_| OnceLock::new()).collect(), has_soft: p.g.val(t.soft) != Some(0.0) }) }
+            let nt = lands[j].1; p.rays.push(Ray { j, level: lv, shape: t.shape, args: [sl(t.from[0]), sl(t.from[1]), sl(t.from[2]), sl(t.dir[0]), sl(t.dir[1]), sl(t.dir[2]), sl(t.far), sl(t.soft)], hits: sl(t.t), active, unions: made[j].clone(), outs: surf[j].clone(), surf: (0..nt).map(|_| OnceLock::new()).collect(), has_soft: p.g.val(t.soft) != Some(0.0) }) }
         // yes/no values worth specialising on: which rays hit, and what decides whether a ray is needed
         let mut m: Vec<Id> = p.rays.iter().map(|r| traces[r.j].t + 1).collect(); for r in &p.rays { for (c, _) in p.lits[traces[r.j].t as usize].clone().unwrap() { if p.slot.contains_key(&c) && !m.contains(&c) { m.push(c) } } }
         for s in 0..p.stages { p.masks.push(m.iter().filter(|&&c| p.depth[c as usize] < s || (p.depth[c as usize] == s && matches!(p.g.ops[c as usize], Hit(..)))).map(|&c| (c, p.slot[&c])).take(20).collect()); p.variants.push(Mutex::new(HashMap::default())) }
@@ -86,7 +88,7 @@ impl Plan {
                 let r = 'v: {
                     if let Some(&b) = self.known.get(&i) { break 'v self.o.borrow_mut().yes(b) } if let C(_) = q { break 'v self.o.borrow_mut().raw(q) }
                     if let Some(&s) = self.p.slot.get(&i) { let mine = self.land.map(|l| l.0.j); if self.p.depth[i as usize] < self.stage || matches!(q, Hit(..) | Var(_)) || self.p.front.get(&i).map_or(false, |f| Some(*f) != mine) { break 'v self.o.borrow_mut().raw(Var(s as u16)) } }
-                    if let (Some((r, k)), Lt(a, b) | Min(a, b)) = (self.land, q) { let (mut x, mut y) = (vec![], vec![]); if leaves(&self.p.g, &r.terms, a, &mut x) && leaves(&self.p.g, &r.terms, b, &mut y) { let (x, y) = (x.contains(&k), y.contains(&k)); if x || y { break 'v if let Min(..) = q { self.go(if x { a } else { b }, false) } else { self.o.borrow_mut().yes(x) } } } }
+                    if let (Some((r, k)), Lt(a, b) | Min(a, b)) = (self.land, q) { let (x, y) = (r.unions[a as usize], r.unions[b as usize]); if x != 0 && y != 0 { let (x, y) = (x >> k & 1 == 1, y >> k & 1 == 1); if x != y { break 'v if let Min(..) = q { self.go(if x { a } else { b }, false) } else { self.o.borrow_mut().yes(x) } } } }
                     match q { Known(_, a) => self.go(a, false), Sel(c, a, b) => { let c = self.go(c, false); let bits = self.o.borrow().bits(c); match bits { Some(0) => self.go(b, false), Some(_) => self.go(a, false), None => { let a = self.go(a, false); let b = self.go(b, false); self.o.borrow_mut().op(Sel(c, a, b)) } } }
                         q => { let q = q.map(|a| self.go(a, false)); self.o.borrow_mut().op(q) } }
                 };
@@ -108,7 +110,7 @@ impl Plan {
 }
 /// Compile every part of a shape's union, and find the box it fits in and how steep it can get.
 pub fn terms(l: &mut Lang, shape: usize, dom: f32, threads: usize) -> Shape {
-    let parts: Vec<Id> = l.g.parts(l.shapes[shape].root).into_iter().map(|p| p.0).collect(); let g = &l.g; let out: Vec<OnceLock<Term>> = parts.iter().map(|_| OnceLock::new()).collect();
+    let parts: Vec<Id> = l.g.groups(l.shapes[shape].root, crate::snap::PARTS).into_iter().map(|p| p.0).collect(); let g = &l.g; let out: Vec<OnceLock<Term>> = parts.iter().map(|_| OnceLock::new()).collect();
     let vars = |from: &G, ids: &[Id]| { let mut o = G::default(); let r = o.copy(from, ids, false, |o, i| if let Var(k) = from.ops[i as usize] { Some(o.raw(Var(k - P))) } else { None }); (o, r) };
     crate::each_tile(threads, parts.len(), |next| while let Some(n) = next() { let mut o = G::default(); let r = o.copy(g, &[parts[n]], true, |_, _| None)[0]; let g = o; let (mut steep, mut axes) = crate::facts::steep(&g, r, dom); let proven = steep.is_finite() && steep < 50.0;
         let b = crate::facts::bounds(&g, r, dom, 0.03); let edge = |v: f32| if v.abs() > dom * 0.99 { v.signum() * 1e9 } else { v }; let guide = b.is_none(); let b = b.unwrap_or([(-dom, dom); 3]);

@@ -157,6 +157,17 @@ impl G {
         }
         out
     }
+    /// The parts of a union, at most `most` of them if that can be done. Each is one formula and all the parts in it.
+    /// Calling one function many times gives formulas that differ only in their numbers: when there are too many
+    /// parts, neighbours like that are handled together.
+    pub fn groups(&mut self, r: Id, most: usize) -> Vec<(Id, Vec<(Id, Id)>)> {
+        let all = self.parts(r); if all.len() <= most { return all.into_iter().map(|p| (p.0, vec![p])).collect() }
+        let mut kinds: Vec<Vec<(Id, Id)>> = vec![]; let mut found: HashMap<(u128, Option<(Id, Id)>), usize> = HashMap::default();
+        for p in all { let gate = self.gate(p.0).map(|g| (g.0, g.1)); let body = if gate.is_some() { p.1 } else { p.0 }; let name = self.name(&self.deep(&[body], true), &[(body, 0)], 12, Some(&mut vec![])); let k = *found.entry((name, gate)).or_insert_with(|| { kinds.push(vec![]); kinds.len() - 1 }); kinds[k].push(p) }
+        let mut size = 1; while size < 1 << 20 && kinds.iter().map(|k| k.len().div_ceil(size)).sum::<usize>() > most { size *= 2 }
+        kinds.iter().flat_map(|k| k.chunks(size)).map(|m| { let gate = self.gate(m[0].0); let pick = |p: &(Id, Id)| if gate.is_some() { p.1 } else { p.0 }; if m.len() == 1 { return (m[0].0, m.to_vec()) }
+            let mut b = pick(&m[0]); for p in &m[1..] { b = self.op(Min(b, pick(p))) } if let Some((c, o, _)) = gate { let x = self.op(Max(o, b)); b = self.op(Sel(c, o, x)) } (b, m.to_vec()) }).collect()
+    }
     /// `if c then o else max(o, m)`
     pub fn gate(&self, i: Id) -> Option<(Id, Id, Id)> { if let Sel(c, o, x) = self.ops[i as usize] { if let Max(p, m) = self.ops[x as usize] { if p == o { return Some((c, o, m)) } } } None }
 }

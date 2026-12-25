@@ -85,7 +85,9 @@ picture = colours(toy, camera([2.6, 1.8, 5], [0, 0, 0], 3))
 - **Glowing dust, sparks, fireflies:** `specks(count, i => { at, r })(ray, depth)` adds them up as light. Never build them as tiny balls: that made one scene three times slower.
 - **Colours are light, not screen colours.** `film` brightens dark values a lot: 0.05 is already a visible blue. A glow above 1 blooms and turns white.
 - **Speed:** wrap a big group in `within(box)`, or `within_d(box)` if unpainted, with a simple shape that surrounds it. Far rays then skip the group. Anything outside the box disappears. `try.py` says so when it happens.
-- **Limits:** a world can join 128 painted parts. Fewer is faster, so give things of one colour one `paint`. For a row of posts, use `p => fold(12, 99, (d, i) => min(d, post(p - [i, 0, 0])))`.
+- **Many of one thing:** call its function again: `p => fold(12, 99, (d, i) => min(d, post(p - [i, 0, 0])))`. A few thousand calls work, each with its own size or colour if you like. For an endless grid, `repeat` is far cheaper.
+- **A function can call itself,** as long as it counts down with a plain number: `branch = deep => p => if deep > 0 then min(twig(p), branch(deep - 1)(next(p))) else twig(p)`.
+- **Limits:** a world can join 128 parts of different kinds. Fewer is faster, so give things of one colour one `paint`.
 - **Steps look torn or have holes?** The shape's distance is too big somewhere. That happens with shapes stretched by your own math, and with noise added to a distance. Multiply the distance by 0.5 or so.
 
 ```scene
