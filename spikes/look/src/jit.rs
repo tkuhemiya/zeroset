@@ -32,7 +32,7 @@ pub fn compile(g: &G, roots: &[(Id, usize)]) -> Code {
     let mut a = CodeAssembler::new(64).unwrap();
     let (mut consts, mut kpos) = (vec![], HashMap::default());
     let mut reg: [Option<Id>; 16] = [None; 16]; let mut at: Vec<Option<usize>> = vec![None; n0]; let mut slot: Vec<Option<i32>> = vec![None; n0]; let mut free: Vec<i32> = vec![]; let mut slots = 0;
-    const FRAME: i32 = 1000;
+    const FRAME: i32 = 6000;
     a.push(rbp).unwrap(); a.mov(rbp, rsp).unwrap(); a.sub(rsp, 32 * FRAME + 32).unwrap(); a.and(rsp, -32i32).unwrap();
     let mut k = |v: u32, consts: &mut Vec<[f32; 8]>| -> i32 { *kpos.entry(v).or_insert_with(|| { consts.push([f32::from_bits(v); 8]); (consts.len() as i32 - 1) * 32 }) };
     for (n, &i) in ord.iter().enumerate() {

@@ -27,6 +27,10 @@ hash2 = i =>
   let a = fract(i.xyx * [0.1031, 0.1030, 0.0973])
   let b = a + dot(a, a.yzx + 33.33)
   fract((b.x + b.y) * b.z)
+hash3 = i =>
+  let a = fract(i * [0.1031, 0.1030, 0.0973])
+  let b = a + dot(a, a.yzx + 33.33)
+  fract((b.x + b.y) * b.z)
 noise2 = known(p =>
   let i = floor(p) let f = p - i let u = f * f * (3 - 2 * f)
   mix(mix(hash2(i), hash2(i + [1, 0]), u.x), mix(hash2(i + [0, 1]), hash2(i + [1, 1]), u.x), u.y), { low: 0, high: 1, steep: 2.2 })
@@ -53,11 +57,18 @@ block = (size, round = 0) => p => let q = abs(p) - size length(max(q, 0)) + min(
 rod = (r, h) => p => length([p.x, max(p.y - h, -p.y, 0), p.z]) - r
 ring = (big, r) => p => length([length(p.xz) - big, p.y]) - r
 # a flat shape pushed out along z, or spun around the y axis (its x is then the distance from the axis)
-extrude = (flat, half, round = 0) => p => let q = [flat(p.xy) + round, abs(p.z) - half + round] length(max(q, 0)) + min(max(q), 0) - round
-lathe = flat => p => flat([length(p.xz), p.y])
+extrude = (flat, half, round = 0) => known(p => let q = [flat(p.xy) + round, abs(p.z) - half + round] length(max(q, 0)) + min(max(q), 0) - round, { steep: 1 })
+lathe = flat => known(p => flat([length(p.xz), p.y]), { steep: 1 })
 # a stretched ball
-egg = size => p => let a = length(p / size) a * (a - 1) / max(length(p / (size * size)), 0.000001)
+egg = size => known(p =>
+  let s2 = size * size let a = length(p / size)
+  # look for the point on the surface closest to p. Five steps are enough, and stopping early only makes the distance smaller
+  let t = fold(5, max(length(size * p) - max(s2), 0), (t, i) => let w = 1 / (t + s2) let q = (size * p * w)^2 max(t + (sum(q) - 1) / max(2 * sum(q * w), 0.000001), 0))
+  let n = p / (t + s2)
+  if a > 1 then (dot(n, p) - length(size * n)) / max(length(n), 0.000001) else (a - 1) * min(size), { steep: 1 })
 grown = size => shape => p => shape(p / size) * size
+# the same for something already painted
+scaled = size => shape => p => let s = shape(p / size) { ...s, d: s.d * size }
 mirrored = shape => p => shape([abs(p.x), p.y, p.z])
 soft_min = k => known((a, b) => let h = max(k - abs(a - b), 0) min(a, b) - h * h / (4 * k), { steep: 1, average: true })
 blend = (k, b) => a => p => soft_min(k)(a(p), b(p))
@@ -91,6 +102,11 @@ shaft = (tip, wide, bottom, thick) => (ray, depth) =>
   let start = clamp(mid - far, 0, depth) let end = clamp(mid + far, 0, depth) let step = (end - start) / 24
   fold(24, 0, (sum, i) => let p = ray.from + d * (start + step * (i + 0.5))
     sum + thick(p) * (if p.y < tip.y and p.y > bottom then step else 0))
+# glowing specks in the air, such as dust, sparks or fireflies. `place` takes a number, 0 to count - 1, and gives { at, r }.
+# They are light and not things, so they are cheap: no ray has to look for them
+specks = (count, place) => (ray, depth) => fold(count, 0, (sum, i) =>
+  let s = place(i) let q = s.at - ray.from let t = dot(q, ray.dir)
+  sum + (if t > 0 and t < depth then smooth(s.r, s.r * 0.5, length(q - ray.dir * t)) else 0))
 render = (camera, light) => xy => light(camera(xy))
 
 # ---- costly light at lower resolution
@@ -120,18 +136,18 @@ cover = d => clamp(0.5 - d * height / page)
 disc = (at, r) => q => length(q - at) - r
 oval = (at, size, angle = 0) => q => let p = turn(-angle, q - at) let a = length(p / size) a * (a - 1) / max(length(p / (size * size)), 0.000001)
 to_line = (q, a, b) => let u = b - a length(q - a - u * clamp(dot(q - a, u) / max(dot(u, u), 0.000001)))
-line = (a, b, r) => q => to_line(q, a, b) - r
+line = (a, b, r) => known(q => to_line(q, a, b) - r, { steep: 1 })
 # through all the points, one after another. `line` and `path` also work with 3D points
-path = (points, r) => q => fold(points, { d: 99999, last: fold(points, { first: 1, p: 0 }, (s, p) => { first: 0, p: if s.first > 0.5 then p else s.p }).p }, (s, p) => { d: min(s.d, to_line(q, s.last, p)), last: p }).d - r
+path = (points, r) => known(q => fold(points, { d: 99999, last: fold(points, { first: 1, p: 0 }, (s, p) => { first: 0, p: if s.first > 0.5 then p else s.p }).p }, (s, p) => { d: min(s.d, to_line(q, s.last, p)), last: p }).d - r, { steep: 1 })
 # any outline, dents too, its corners in order. A negative `grow` shrinks it, a positive one also rounds it
-polygon = (points, grow = 0) => q =>
+polygon = (points, grow = 0) => known(q =>
   let s = fold(points, { d: 99999, side: 1, last: fold(points, [0, 0], (s, p) => p) }, (s, p) =>
     let a = p - q let b = s.last - q
     let left = (b.x - a.x) * a.y - (b.y - a.y) * a.x
     let up = a.y <= 0 and b.y > 0 and left < 0
     let down = a.y > 0 and b.y <= 0 and left > 0
     { d: min(s.d, to_line(q, s.last, p)), side: if up or down then -s.side else s.side, last: p })
-  s.d * s.side - grow
+  s.d * s.side - grow, { steep: 1 })
 any = shapes => q => fold(shapes, 99999, (d, shape) => min(d, shape(q)))
 without = b => a => q => max(a(q), -b(q))
 rim = r => shape => q => abs(shape(q)) - r

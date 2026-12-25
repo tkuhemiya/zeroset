@@ -59,11 +59,15 @@ Here y goes up. A shape takes a 3D point and gives a distance. `paint` gives it 
 - **Shapes:** `ball(r)`, `egg([x, y, z])`, `block([x, y, z], round)`, `rod(r, h)`, `ring(big, r)`, and `line(a, b, r)` and `path(points, r)` with 3D points. Sizes are from the middle, so `block([1, 1, 1])` is 2 wide.
 - **From flat shapes:** `extrude(flat, half_depth, round)` pushes a flat shape such as `polygon` out along z. `lathe(flat)` spins it around the y axis, with x as the distance from the axis.
 - **Combining:** `a |> blend(k, b)` melts two shapes together, which suits bodies and necks. `cut(b)` takes one away. `any([shapes])` puts unpainted shapes together.
-- **Placing:** `move([x, y, z])`, `spin(angle)` around y, `tilt(angle)` around z, `nod(angle)` around x, `grown(size)`, `mirrored` (a copy on both sides of x = 0).
+- **Placing:** `move([x, y, z])`, `spin(angle)` around y, `tilt(angle)` around z, `nod(angle)` around x, `grown(size)`, or `scaled(size)` for painted things, `mirrored` (a copy on both sides of x = 0).
 - **Looks:** a look is a function of `at`, which has the position `at.p` and the direction the surface faces `at.n`. So `at => matte(mix(a, b, grain(0.2)(at.p.xy)))(at)` paints a texture. `glowing(at => color)` gives off light. A painted group can be moved as one thing.
 - **Light in the air:** `shaft(tip, wide, bottom, thick)(ray, depth)` is a beam that widens downwards. `scenes/barn.zs` shows how.
+- **Glowing dust, sparks, fireflies:** `specks(count, i => { at, r })(ray, depth)` adds them up as light. Never build them as tiny balls: that made one scene three times slower.
+- **From the world back to a turned thing,** as a look sometimes needs: after `spin(angle) |> move(at)`, the thing's own point is `turn(angle, (p - at).xz)`, with the same sign.
+- **Colours are light, not screen colours.** `film` brightens dark values a lot: 0.05 is already a visible blue. A glow above 1 blooms and turns white.
+- **Speed:** wrap a big group in `within(box)`, or `within_d(box)` if unpainted, with a simple shape that surrounds it. Far rays then skip the group. **Anything outside the box disappears without a warning,** so check all cameras.
 - **Limits:** a world can join 128 painted parts. Fewer is faster, so give things of one colour one `paint`. For a row of posts, use `p => fold(12, 99, (d, i) => min(d, post(p - [i, 0, 0])))`.
-- **Steps look torn or have holes?** The shape's distance is too big somewhere. That happens with shapes stretched by your own math.
+- **Steps look torn or have holes?** The shape's distance is too big somewhere. That happens with shapes stretched by your own math, and with noise added to a distance. Multiply the distance by 0.5 or so.
 
 ```scene
 thing = block([1, 0.3, 1], 0.05) |> spin(0.5) |> paint(matte([0.8, 0.3, 0.2]))

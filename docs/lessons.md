@@ -12,6 +12,9 @@ Test results that should shape the real engine. Only things the code can't tell 
 - **Shadows for one pixel in 16,** with a fallback to full rays, cut drawing from 649 to 519 ms with 0.07% of pixels visibly off.
 - **One video segment per core** encodes 540p at 536 fps with SVT-AV1, against 279 fps with its own threading.
 
+- **Adding up small lights along the ray, not tracing them.** Drawing 200 specks of dust as light took a scene from 1.47 s to 0.52 s, together with proven steepness for the library's flat shapes. As tiny solid balls, dust took 70% of the drawing time.
+- **A small model can build a 3D scene.** Haiku made the first barn in 43 tries and 24 minutes. It stops early, so it needs specific notes on what looks wrong.
+
 ## Didn't work
 
 - **Region programs for shadow rays:** up to 2.3x slower.
@@ -23,6 +26,7 @@ Test results that should shape the real engine. Only things the code can't tell 
 
 ## Where the next speed is
 
+- **The engine should find surrounding boxes itself.** `any` hides its shapes in one part, so the barn scene takes 2.6 s without hand-made boxes and 0.5 s with them. A box that is too small silently cuts things off.
 - **Shadows are the largest ray cost,** then camera rays. Smoothing edges takes about a third of drawing time for 2% of the pixels.
 - **Saved shadows could help camera moves; saved empty space can't.** Telling every ray where it will land cut total work by only 1.7x, mostly from sun shadows. That is about the ceiling while every surface is still found exactly.
 - **Saved ray answers** should make fog, sun colour and material changes cheap. Not tested.
