@@ -54,8 +54,8 @@ The lists also record what each tile depends on. That is what makes the fixed-ca
 ## Decisions this supports
 
 1. **Compile the math; don't build in shapes.** This reverses the first version of this report. An interpreter needs whole-shape instructions to be fast, but compiled plain math beat my hand-written shapes in a later test. See [compiler-split.md](compiler-split.md).
-2. **Start without a JIT compiler.** It would only help scene math that isn't built from known shapes. If that matters later, it needs a hand-written AVX2 emitter: [Cranelift](https://github.com/bytecodealliance/wasmtime), the usual Rust choice, is [reported to emit only 128-bit vectors](https://github.com/theSherwood/temen/issues/3418).
-3. **Have the compiler derive two facts for every function:** a bounding box, and how fast its value can change. Tile lists need the first. Safe marching needs the second. A function without a known box would land in every tile's list.
+2. **Write our own machine-code generator from the start.** This also reverses the first version. A small AVX2 one worked in `spikes/mathc`. [Cranelift](https://github.com/bytecodealliance/wasmtime), the usual Rust choice, is [reported to emit only 128-bit vectors](https://github.com/theSherwood/temen/issues/3418).
+3. **Have the compiler derive two facts for every function:** a bounding box, and how fast its value can change. Tile lists need the first. Safe marching needs the second. A function without a known box would land in every tile's list, unless range checks rule it out.
 4. **Have the compiler mark what depends on time.** The fixed-camera mode and grid reuse both rest on this.
 5. **Use SVT-AV1 4.3, linked in, and split clips into one segment per core.** At 540p this encoded at 536 fps against 279 fps with the encoder's own threading, for 1% more data. At 1080p the encoder's own threading gives about 160 fps, roughly a fifth of the realtime budget.
 6. **Target AVX2 and treat AVX-512 as a bonus.** It gained 0 to 15%. The one frame compared was identical on both.
