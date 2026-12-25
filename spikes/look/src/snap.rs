@@ -6,7 +6,7 @@ use std::{os::fd::AsRawFd, sync::atomic::{AtomicU64, Ordering::SeqCst}};
 /// One kind of ray over one block: a box around where rays start, one around where they end, widened by their softness.
 /// Every ray lies in the hull of the two. `parts`: what they landed on.
 #[derive(Clone, Copy)] #[repr(C)]
-pub struct Note { a: [f32; 6], b: [f32; 6], pub parts: u64 }
+pub struct Note { a: [f32; 6], b: [f32; 6], pub parts: u128 }
 pub const NONE: Note = Note { a: [f32::MAX, f32::MAX, f32::MAX, f32::MIN, f32::MIN, f32::MIN], b: [f32::MAX, f32::MAX, f32::MAX, f32::MIN, f32::MIN, f32::MIN], parts: 0 };
 impl Note {
     pub fn add(&mut self, o: &Note) { for k in 0..3 { self.a[k] = self.a[k].min(o.a[k]); self.b[k] = self.b[k].min(o.b[k]); self.a[k + 3] = self.a[k + 3].max(o.a[k + 3]); self.b[k + 3] = self.b[k + 3].max(o.b[k + 3]) } self.parts |= o.parts }
@@ -29,7 +29,8 @@ pub struct Part { pub name: u128, pub lo: [f32; 3], pub hi: [f32; 3], pub pad: [
 /// Sizes and places inside the file for one picture.
 #[derive(Clone)]
 pub struct Room { pub w: usize, pub h: usize, pub bw: usize, pub bh: usize, sig: usize, parts: usize, surf: usize, notes: usize, listed: usize, img: usize, raw: usize, plane: usize, pub nr: usize, pub nc: usize }
-pub const PARTS: usize = 64;
+/// The most parts one world can join.
+pub const PARTS: usize = 128;
 /// A mapped file, or plain memory.
 pub struct Snap { _file: Option<std::fs::File>, ptr: *mut u8, len: usize, pub rooms: Vec<Room>, pub strips: usize, pub ok: bool, pub kept: bool }
 unsafe impl Sync for Snap {} unsafe impl Send for Snap {}

@@ -3,6 +3,7 @@
 
   try.py scenes/barn.zs --ref ref.webp                      draw, compare, print the score
   try.py ... --zoom 640,130,1070,340                        the same, for one area (in reference pixels)
+  try.py ... --views from_left from_above                   the main picture and other cameras in one sheet, no reference
   try.py ... --picture beam                                 draw another definition from the scene
   try.py ... --pick 100,200 500,600                   only print the reference's colours at these points
 Everything goes to --out (default: a `tries` folder next to the scene's build), newest as latest.png.
@@ -12,7 +13,7 @@ from PIL import Image, ImageDraw
 import numpy as np
 here = os.path.dirname(os.path.abspath(__file__)); a = argparse.ArgumentParser()
 a.add_argument('scene'); a.add_argument('--ref', required=True); a.add_argument('--out', default=os.path.join(here, 'target/tries'))
-a.add_argument('--picture', default='picture'); a.add_argument('--zoom'); a.add_argument('--pick', nargs='+', default=[]); a.add_argument('--height', type=int, default=750); a.add_argument('--note', default='')
+a.add_argument('--picture', default='picture'); a.add_argument('--zoom'); a.add_argument('--views', nargs='+'); a.add_argument('--pick', nargs='+', default=[]); a.add_argument('--height', type=int, default=750); a.add_argument('--note', default='')
 o = a.parse_args(); ref = Image.open(o.ref).convert('RGB'); W, H = ref.size
 if o.pick:
     for p in o.pick:
@@ -21,6 +22,15 @@ if o.pick:
 os.makedirs(o.out, exist_ok=True); box = tuple(map(int, o.zoom.split(','))) if o.zoom else (0, 0, W, H)
 h = H if o.zoom else o.height; w = round(W * h / H); raw = os.path.join(o.out, 'raw.png'); t = time.time()
 exe = os.path.join(here, 'target/release/look-spike')
+if o.views:
+    ims = []
+    for v in [o.picture] + o.views:
+        r = subprocess.run([exe, o.scene, '--picture', v, '--size', '560x700', '--out', raw], capture_output=True, text=True, timeout=120)
+        if r.returncode: sys.exit(f'DID NOT DRAW {v}\n' + r.stderr[-1500:])
+        ims.append(Image.open(raw).convert('RGB'))
+    sheet = Image.new('RGB', (570 * min(len(ims), 3), 710 * -(-len(ims) // 3)), 'white')
+    for i, im in enumerate(ims): sheet.paste(im, (570 * (i % 3), 710 * (i // 3)))
+    sheet.save(os.path.join(o.out, 'views.png')); print(f"drew {len(ims)} views in {(time.time() - t) * 1000:.0f} ms. Look at {os.path.join(o.out, 'views.png')}"); sys.exit()
 try: r = subprocess.run([exe, o.scene, '--picture', o.picture, '--size', f'{w}x{h}', '--out', raw], capture_output=True, text=True, timeout=120)
 except subprocess.TimeoutExpired: sys.exit('STOPPED: over 2 minutes. Something in the scene is far too costly.')
 took = time.time() - t

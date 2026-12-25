@@ -54,7 +54,16 @@ picture = painted(canvas
 
 ## 3D
 
-Here y goes up. A shape takes a 3D point. `paint` gives it a look, and `join` puts painted shapes together. Library shapes: `ball(r) block([x, y, z], round) rod(r, h) ring(big, r)`, changed with `move spin tilt blend(k, other) cut(other) repeat`. `scenes/islands.zs` is a full example with fog, glow, water and soft shadows.
+Here y goes up. A shape takes a 3D point and gives a distance. `paint` gives it a look, and `join` puts painted shapes together. `scenes/islands.zs` is a full example with fog, glow, water and trees.
+
+- **Shapes:** `ball(r)`, `egg([x, y, z])`, `block([x, y, z], round)`, `rod(r, h)`, `ring(big, r)`, and `line(a, b, r)` and `path(points, r)` with 3D points. Sizes are from the middle, so `block([1, 1, 1])` is 2 wide.
+- **From flat shapes:** `extrude(flat, half_depth, round)` pushes a flat shape such as `polygon` out along z. `lathe(flat)` spins it around the y axis, with x as the distance from the axis.
+- **Combining:** `a |> blend(k, b)` melts two shapes together, which suits bodies and necks. `cut(b)` takes one away. `any([shapes])` puts unpainted shapes together.
+- **Placing:** `move([x, y, z])`, `spin(angle)` around y, `tilt(angle)` around z, `nod(angle)` around x, `grown(size)`, `mirrored` (a copy on both sides of x = 0).
+- **Looks:** a look is a function of `at`, which has the position `at.p` and the direction the surface faces `at.n`. So `at => matte(mix(a, b, grain(0.2)(at.p.xy)))(at)` paints a texture. `glowing(at => color)` gives off light. A painted group can be moved as one thing.
+- **Light in the air:** `shaft(tip, wide, bottom, thick)(ray, depth)` is a beam that widens downwards. `scenes/barn.zs` shows how.
+- **Limits:** a world can join 128 painted parts. Fewer is faster, so give things of one colour one `paint`. For a row of posts, use `p => fold(12, 99, (d, i) => min(d, post(p - [i, 0, 0])))`.
+- **Steps look torn or have holes?** The shape's distance is too big somewhere. That happens with shapes stretched by your own math.
 
 ```scene
 thing = block([1, 0.3, 1], 0.05) |> spin(0.5) |> paint(matte([0.8, 0.3, 0.2]))
@@ -73,7 +82,7 @@ painting = render(eye, ray => let r = shot(ray); { ...r, color: r.color + [0.2, 
 picture = painting |> (p => store(p, { smooth: 6 })) |> (p => xy => screen(p(xy).color))
 ```
 
-`store(p, { smooth: 6 })` smooths jagged edges of the value called `color`. `screen` turns light into what screens expect, so only use it for 3D light and not for colours picked from a picture. A 3D scene can have at most 32 joined parts.
+`store(p, { smooth: 6 })` smooths jagged edges of the value called `color`. `screen` turns light into what screens expect, so only use it for 3D light and not for colours picked from a picture.
 
 ## Trying it
 
@@ -81,4 +90,4 @@ picture = painting |> (p => store(p, { smooth: 6 })) |> (p => xy => screen(p(xy)
 python3 try.py scenes/barn.zs --ref reference.webp --note "what I changed"
 ```
 
-It draws the scene beside the reference, prints an average difference, and names the areas that differ most. `--zoom left,top,right,bottom` looks closely at one area. The rulers on the edges are in reference pixels, so read positions off them. `--pick x,y x,y ...` prints reference colours. `--picture name` draws another definition.
+It draws the scene beside the reference, prints an average difference, and names the areas that differ most. `--zoom left,top,right,bottom` looks closely at one area. The rulers on the edges are in reference pixels, so read positions off them. `--pick x,y x,y ...` prints reference colours. `--picture name` draws another definition. `--views from_left from_above` puts the main picture and other cameras in one sheet, to check that things are solid and in the right place.

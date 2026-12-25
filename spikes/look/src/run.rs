@@ -96,13 +96,15 @@ fn follow(n: usize, r: &Ray, shape: &Shape, w: &mut Worker, ri: usize, np: usize
     w.time[3] += tick() - t1;
 }
 
+/// One bit for each part.
+type Set = u128;
 /// A stretch of a group of rays that some parts may touch.
 /// `walled`: parts that may jump at walls inside it.
-struct Stretch { from: f32, to: f32, parts: u32, walled: u32 }
+struct Stretch { from: f32, to: f32, parts: Set, walled: Set }
 /// Follow rays with region programs: first find, for a whole group, the stretches where something
 /// can be hit and how fast each part can fall there; then step single rays through those only.
 fn chase(n: usize, r: &Ray, shape: &Shape, w: &mut Worker, ri: usize, np: usize) {
-    let t0 = tick(); let terms = &shape.terms; let nt = terms.len(); assert!(nt <= 32);
+    let t0 = tick(); let terms = &shape.terms; let nt = terms.len(); assert!(nt <= crate::snap::PARTS);
     let mut on = [M::splat(false); BATCH]; for q in 0..np { let mut m = M::splat(true); for &(c, y) in &r.active { let v = mask(&w.st, q, n, c); m &= if y { v } else { !v } } on[q] = m }
     // bounds of origins, directions, lengths and softness for each set of 8 rays, then for groups of 8 sets
     let bound = |q: usize| -> [(f32, f32); 8] { std::array::from_fn(|a| { let v = get(&w.st, q, n, r.args[a]); (on[q].select(v, s(f32::MAX)).reduce_min(), on[q].select(v, s(f32::MIN)).reduce_max()) }) };
@@ -120,12 +122,12 @@ fn chase(n: usize, r: &Ray, shape: &Shape, w: &mut Worker, ri: usize, np: usize)
         let far = a[6][1]; let soft = a[7][1]; let mut go = M::from_bitmask((1u64 << g.len()) - 1); let mut t = s(0.0); let mut h = (far * s(0.25)).simd_min(s(2.0));
         for it in 0..w.tune[3] as u32 + 1 { if !go.any() { break }
             // out of patience: leave the rest to the single rays, with every part
-            if it == w.tune[3] as u32 { for i in 0..8 { if go.test(i) { let q = gi * 8 + i; found[q].push(Stretch { from: t[i], to: far[i], parts: terms.iter().enumerate().filter(|t| !t.1.guide).fold(0, |m, (k, _)| m | 1 << k), walled: shape.splits.iter().flat_map(|s| &s.parts).fold(0, |m, k| m | 1 << k) }); rates[q].extend(terms.iter().map(|t| t.steep)) } } break }
+            if it == w.tune[3] as u32 { for i in 0..8 { if go.test(i) { let q = gi * 8 + i; found[q].push(Stretch { from: t[i], to: far[i], parts: terms.iter().enumerate().filter(|t| !t.1.guide).fold(0, |m, (k, _)| m | (1 as Set) << k), walled: shape.splits.iter().flat_map(|s| &s.parts).fold(0, |m, k| m | (1 as Set) << k) }); rates[q].extend(terms.iter().map(|t| t.steep)) } } break }
             w.steps[8 + ri] += 1; let end = (t + h).simd_min(far); let mut x = [s(0.0); 18];
             for k in 0..3 { x[2 * k] = a[k][0] + (a[k + 3][0] * t).simd_min(a[k + 3][0] * end); x[2 * k + 1] = a[k][1] + (a[k + 3][1] * t).simd_max(a[k + 3][1] * end); x[6 + 2 * k] = a[k + 3][0]; x[7 + 2 * k] = a[k + 3][1] }
-            let care = soft * end + s(1e-4) + end * s(2e-6); let (mut any, mut solid) = (M::splat(false), M::splat(false)); let mut parts = [0u32; 8];
+            let care = soft * end + s(1e-4) + end * s(2e-6); let (mut any, mut solid) = (M::splat(false), M::splat(false)); let mut parts = [0 as Set; 8];
             if let Some(c) = &shape.wide { w.evals[8 + ri] += 1; unsafe { c.run(x.as_ptr() as _, wide.as_mut_ptr() as _, std::ptr::null()) } }
-            let small = h.simd_le(s(w.tune[0]) + t * s(w.tune[1])); let tiny = h.simd_le(s(0.02) + t * s(0.002)); let mut split = [0u32; 8]; let mut rough = M::splat(false);
+            let small = h.simd_le(s(w.tune[0]) + t * s(w.tune[1])); let tiny = h.simd_le(s(0.02) + t * s(0.002)); let mut split = [0 as Set; 8]; let mut rough = M::splat(false);
             for (k, q) in terms.iter().enumerate() { if q.guide || q.region.is_none() && q.wide.is_none() { continue }
                 let mut near = go; for c in 0..3 { near &= x[2 * c].simd_lt(s(q.hi[c]) + care) & x[2 * c + 1].simd_gt(s(q.lo[c]) - care) } if !near.any() { continue }
                 let v: &[F] = if let Some(i) = q.region { &wide[i * 5..i * 5 + 5] } else { w.evals[8 + ri] += 1; unsafe { q.wide.as_ref().unwrap().run(x.as_ptr() as _, wide[59..].as_mut_ptr() as _, std::ptr::null()) } &wide[59..64] };
@@ -144,12 +146,12 @@ fn chase(n: usize, r: &Ray, shape: &Shape, w: &mut Worker, ri: usize, np: usize)
             let small = small & (!rough | tiny); let take = go & any & small; let next = go & (!any | small);
             for i in 0..8 { if take.test(i) { let q = gi * 8 + i; found[q].push(Stretch { from: t[i], to: end[i], parts: parts[i], walled: split[i] }); for k in 0..nt { rates[q].push(if parts[i] >> k & 1 == 0 { 0.0 } else if lows[k][1][i].to_bits() != 0 { f32::INFINITY } else { -lows[k][0][i] }) } } }
             t = next.select(end, t); h = (go & any & !small).select(h * s(0.5), (go & !any).select(h * s(2.0), h)); go &= !(next & (t.simd_ge(far) | (solid & any))) } }
-    let t1 = tick(); w.time[2] += t1 - t0; if w.no_cull { for q in 0..groups.len() { found[q] = vec![Stretch { from: 0.0, to: 1e9, parts: terms.iter().enumerate().filter(|t| !t.1.guide).fold(0, |m, (k, _)| m | 1 << k), walled: shape.splits.iter().flat_map(|s| &s.parts).fold(0, |m, k| m | 1 << k) }]; rates[q] = terms.iter().map(|t| t.steep).collect() } }
+    let t1 = tick(); w.time[2] += t1 - t0; if w.no_cull { for q in 0..groups.len() { found[q] = vec![Stretch { from: 0.0, to: 1e9, parts: terms.iter().enumerate().filter(|t| !t.1.guide).fold(0, |m, (k, _)| m | (1 as Set) << k), walled: shape.splits.iter().flat_map(|s| &s.parts).fold(0, |m, k| m | (1 as Set) << k) }]; rates[q] = terms.iter().map(|t| t.steep).collect() } }
     for q in 0..np { let far = get(&w.st, q, n, r.args[6]); put(&mut w.st, q, n, r.hits, far); put(&mut w.st, q, n, r.hits + 1, s(0.0)); put(&mut w.st, q, n, r.hits + 2, s(1.0)); }
     // parts in the order they can first be met
     let mut order: Vec<usize> = vec![];
     for ((qs, _), (found, rates)) in groups.iter().zip(found.iter().zip(&rates)) {
-        order.clear(); let mut seen = 0u32; for st in found { let new = st.parts & !seen; seen |= new; for k in 0..nt { if new >> k & 1 == 1 { order.push(k) } } }
+        order.clear(); let mut seen = 0 as Set; for st in found { let new = st.parts & !seen; seen |= new; for k in 0..nt { if new >> k & 1 == 1 { order.push(k) } } }
         for q in qs.clone() {
             let a: [F; 8] = std::array::from_fn(|k| get(&w.st, q, n, r.args[k])); let soft = a[7]; let on = on[q]; if !on.any() { continue }
             let mut best = a[6]; let mut hit = M::splat(false); let mut near = s(1.0); let mut id = i32x8::splat(0);

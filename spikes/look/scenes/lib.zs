@@ -36,6 +36,7 @@ layers = (n, f) => p => fold(n, 0, (sum, i) => sum + f(p * fold(i, 1, (a, k) => 
 move = by => shape => p => shape(p - by)
 spin = angle => shape => p => let q = turn(angle, p.xz) shape([q.x, p.y, q.y])
 tilt = angle => shape => p => let q = turn(angle, p.xy) shape([q.x, q.y, p.z])
+nod = angle => shape => p => let q = turn(angle, p.yz) shape([p.x, q.x, q.y])
 # copies on a grid. `shape` also gets the number of its cell and must stay `gap` clear of the cell's edge
 repeat = (every, gap) => shape => p =>
   let t = p.xz / every let cell = round(t) let q = (t - cell) * every
@@ -51,6 +52,13 @@ ball = r => p => length(p) - r
 block = (size, round = 0) => p => let q = abs(p) - size length(max(q, 0)) + min(max(q), 0) - round
 rod = (r, h) => p => length([p.x, max(p.y - h, -p.y, 0), p.z]) - r
 ring = (big, r) => p => length([length(p.xz) - big, p.y]) - r
+# a flat shape pushed out along z, or spun around the y axis (its x is then the distance from the axis)
+extrude = (flat, half, round = 0) => p => let q = [flat(p.xy) + round, abs(p.z) - half + round] length(max(q, 0)) + min(max(q), 0) - round
+lathe = flat => p => flat([length(p.xz), p.y])
+# a stretched ball
+egg = size => p => let a = length(p / size) a * (a - 1) / max(length(p / (size * size)), 0.000001)
+grown = size => shape => p => shape(p / size) * size
+mirrored = shape => p => shape([abs(p.x), p.y, p.z])
 soft_min = k => known((a, b) => let h = max(k - abs(a - b), 0) min(a, b) - h * h / (4 * k), { steep: 1, average: true })
 blend = (k, b) => a => p => soft_min(k)(a(p), b(p))
 cut = b => a => p => max(a(p), -b(p))
@@ -74,6 +82,15 @@ see = (world, far, shade, sky) => ray =>
   let n = normalize(slope(world, h.at))
   let m = world(h.at).look({ p: h.at, n })
   if h.hit then { ...shade({ p: h.at, n: m.n, face: n, t: h.t, dir: ray.dir, m }), sky: 0 } else { color: sky(ray.dir), depth: far, n: [0, 0, 0], sky: 1 }
+# light in the air inside a cone that opens downwards from `tip`. `wide` is its radius one unit below the tip.
+# `thick` says how much light a point in it sends back: a number, or a list for colour. Added up at 24 points along the ray
+shaft = (tip, wide, bottom, thick) => (ray, depth) =>
+  let k = 1 + wide * wide let o = ray.from - tip let d = ray.dir
+  let a = 1 - k * d.y * d.y let b = dot(o, d) - k * o.y * d.y let c = dot(o, o) - k * o.y * o.y
+  let far = sqrt(max(b * b - a * c, 0)) / max(a, 0.001) let mid = -b / max(a, 0.001)
+  let start = clamp(mid - far, 0, depth) let end = clamp(mid + far, 0, depth) let step = (end - start) / 24
+  fold(24, 0, (sum, i) => let p = ray.from + d * (start + step * (i + 0.5))
+    sum + thick(p) * (if p.y < tip.y and p.y > bottom then step else 0))
 render = (camera, light) => xy => light(camera(xy))
 
 # ---- costly light at lower resolution
@@ -104,8 +121,8 @@ disc = (at, r) => q => length(q - at) - r
 oval = (at, size, angle = 0) => q => let p = turn(-angle, q - at) let a = length(p / size) a * (a - 1) / max(length(p / (size * size)), 0.000001)
 to_line = (q, a, b) => let u = b - a length(q - a - u * clamp(dot(q - a, u) / max(dot(u, u), 0.000001)))
 line = (a, b, r) => q => to_line(q, a, b) - r
-# through all the points, one after another
-path = (points, r) => q => fold(points, { d: 99999, last: fold(points, { p: [0, 0], first: 1 }, (s, p) => { p: if s.first > 0.5 then p else s.p, first: 0 }).p }, (s, p) => { d: min(s.d, to_line(q, s.last, p)), last: p }).d - r
+# through all the points, one after another. `line` and `path` also work with 3D points
+path = (points, r) => q => fold(points, { d: 99999, last: fold(points, { first: 1, p: 0 }, (s, p) => { first: 0, p: if s.first > 0.5 then p else s.p }).p }, (s, p) => { d: min(s.d, to_line(q, s.last, p)), last: p }).d - r
 # any outline, dents too, its corners in order. A negative `grow` shrinks it, a positive one also rounds it
 polygon = (points, grow = 0) => q =>
   let s = fold(points, { d: 99999, side: 1, last: fold(points, [0, 0], (s, p) => p) }, (s, p) =>
