@@ -21,37 +21,61 @@ All three use the same world. Only the light and picture effects change.
 - A box for each part that has one, and how steep it is along each axis.
 - Math shared by several parts, done once.
 - Guides that only limit a ray's step, which must not cast shade.
+- How sharply a formula can bend, which gives much longer safe steps (see below).
+- Which values stay the same all over a forest cell, so they are computed once per cell.
 
-## Speed: far from the target
+## Speed: better, still far from the target
 
-Four cores, AVX2.
+Four virtual cores, AVX2. "Before" is the first version of this spike, measured back to back with the current one.
 
-| Size | Whole command | Target |
+| Whole command | Before | Now | Target |
+|---|---|---|---|
+| 1920x1080 | 836 ms | 699 ms | 50 ms |
+| 960x540 | 300 ms | 300 ms | - |
+| 256x144 | 74 ms | 80 ms | 2 ms |
+
+| Drawing only, 1080p | Before | Now |
 |---|---|---|
-| 1920x1080 | 0.86-0.96 s | 0.05 s |
-| 960x540 | 0.30-0.32 s | - |
-| 256x144 | 0.09 s | 0.002 s |
+| `picture` | 863 ms | 642 ms |
+| `cartoon` | 469 ms | 362 ms |
+| `neon` | 681 ms | 415 ms |
+| `picture` without smooth edges | 560 ms | 427 ms |
+| Shapes with simple light | 169 ms | 120 ms |
+| The same without the forest | 71 ms | 80 ms |
 
-This is a heavier scene than the garage: endless ground and forest, soft shadows, reflections and procedural clouds. The two can't be compared directly.
+Timings on this machine vary by 15-20%. This is a heavier scene than the garage, so the two can't be compared directly.
 
-Drawing time at 1080p as things are removed:
+**The picture also got more correct.** This compares 960x540 pictures with a slow reference that skips nothing and takes tiny steps. It counts pixels that are visibly off.
 
-| Version | Time |
-|---|---|
-| Full picture | 775-820 ms |
-| Without smooth edges | 535-565 ms |
-| Shapes with simple light, no shadows or reflections | 170-175 ms |
-| The same without the forest | 70-85 ms |
+| | Before | Now |
+|---|---|---|
+| Dusk, without smooth edges | 0.93% | 0.06% |
+| `cartoon` | 1.48% | 0.12% |
+| `neon` | 0.84% | 0.06% |
 
-- **Following rays was 87% of the time** when last measured; shading was about 7%.
-- **It started at 4.0 s.** Finding boxes, using steepness per direction, turning `if` into a real skip and sharing math brought it to about 0.8 s.
-- **Reading and planning the scene takes 20-25 ms** before the first pixel, plus about 10 ms of compiling. That alone is over the preview target, so programs need to be cached or built faster.
-- Taking longer steps and backing up when they fail made it slower, so it was removed.
+### What helped
+
+- **Using the slope, not only the value.** Before, a ray assumed the ground could rise at its steepest right away, so it crept. Now the compiler also proves how sharply a formula can bend. Value, slope and bend together give a much longer step that is still safe. Shapes that only bulge outward, and flat walls, need no allowance at all.
+- **Forest cells as four flat walls.** Creeping up to cell walls was about 60% of all shadow steps. Now a ray jumps straight to the wall it will cross.
+- **Regions for bundles of rays.** For rays that start close together, such as camera rays, the compiler builds a second program that says how low a formula can get anywhere in a region. This cut camera ray time by about 40%. It is slower for scattered rays, so the engine picks the method per bundle.
+- **Computing each tree's own numbers once per cell.** About 10% on the dusk picture.
+
+### What didn't
+
+- Regions for shadow rays: up to 2.3 times slower.
+- Guessing the closest approach between two steps: it drew false dark bands.
+- Taking longer steps and backing up when they fail.
+
+### What is left
+
+- **Rays are still most of the time,** and shadows are the largest share.
+- **Small pictures didn't gain.** Reading, planning and compiling a scene costs 20-25 ms before the first pixel. Previews need that work cached.
+- **More tuning like this won't reach 50 ms for this scene.** That needs about 13 times more. Untried options: 16 values at a time on processors that have it, and letting a scene ask for shadows and dark corners at lower resolution.
 
 ## Known faults
 
-- **Repeated patterns can break at cell edges.** A faint straight line crosses the large tree's shadow. The proof of steepness doesn't see these jumps.
-- **Skipping work changes 0.06% of pixels visibly,** mostly on the distant shore. It should change none.
+- **A faint straight line crosses the large tree's shadow.** The slow reference shows it too. `repeat` only looks at the shape in its own cell, so a tree stops darkening the ground at its cell's edge. The fix belongs in the library.
+- **Skipping work still changes 0.02-0.05% of pixels visibly.** It should change none.
 - Stars are square, and thin faraway detail is noisy.
 - The scene writer still has to add `within` and a few steepness facts for speed.
 - Only one scene has been tried, and nobody but its author has written in the language.

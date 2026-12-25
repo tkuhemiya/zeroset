@@ -46,12 +46,16 @@ fn reach(q: &Term, bv: &[F; 64], x: &[F; 3], inv: F, least: F, care: F, go: M, e
 fn passes(cheap: F, mask: F, care: F, go: M) -> bool { (mask.to_bits().simd_ne(u32x8::splat(0)) & cheap.simd_ge(care) | !go).all() }
 /// Values of all endless parts at once.
 #[inline(always)]
-fn shared(q: &Shape, c: &Option<Code>, x: &[F], bv: &mut [F; 64], care: F, go: M, evals: &mut u64) {
+fn shared(q: &Shape, c: &Option<Code>, x: &mut [F], old: &mut [[F; 4]; 4], bv: &mut [F; 64], care: F, go: M, evals: &mut u64) {
     let Some(c) = c else { return }; *evals += 1; unsafe { c.run(x.as_ptr() as _, bv.as_mut_ptr() as _, std::ptr::null()) }
-    for g in &q.groups { if passes(bv[g.cheap], bv[g.mask], care, go) { for &k in &g.slots { bv[k] = bv[g.cheap] } for &k in &g.slopes { bv[k - 1] = s(0.0) } } else { *evals += 1; unsafe { (if x.len() > 3 { g.bent.as_ref().unwrap_or(&g.code) } else { &g.code }).run(x.as_ptr() as _, bv.as_mut_ptr() as _, std::ptr::null()) } } }
+    for (g, old) in q.groups.iter().zip(old) { if passes(bv[g.cheap], bv[g.mask], care, go) { for &k in &g.slots { bv[k] = bv[g.cheap] } for &k in &g.slopes { bv[k - 1] = s(0.0) } } else if let (Some(c), true) = (&g.cell, x.len() > 6) { *evals += 1; let mut key = [s(0.0); 4]; unsafe { c.keys.run(x.as_ptr() as _, key.as_mut_ptr() as _, std::ptr::null()) }
+            // still in the cells of the last step? (rays that are done don't count)
+            let mut same = !go; let mut all = M::splat(true); for k in 0..c.nkeys { all &= key[k].simd_eq(old[k]) } same |= all; if !same.all() { *old = key; unsafe { c.code.run(x.as_ptr() as _, x[6..].as_mut_ptr() as _, std::ptr::null()) } }
+            unsafe { c.rest.run(x.as_ptr() as _, bv.as_mut_ptr() as _, std::ptr::null()) }
+        } else { *evals += 1; unsafe { (if x.len() > 3 { g.bent.as_ref().unwrap_or(&g.code) } else { &g.code }).run(x.as_ptr() as _, bv.as_mut_ptr() as _, std::ptr::null()) } } }
 }
 fn follow(n: usize, r: &Ray, shape: &Shape, w: &mut Worker, ri: usize, np: usize) {
-    let terms = &shape.terms; let mut bv = [s(0.0); 64]; let t0 = tick(); let nb = np.div_ceil(8); let mut on = [M::splat(false); BATCH]; for q in 0..np { let mut m = M::splat(true); for &(c, y) in &r.active { let v = mask(&w.st, q, n, c); m &= if y { v } else { !v } } on[q] = m }
+    let terms = &shape.terms; assert!(shape.groups.len() <= 4); let mut old = [[s(f32::NAN); 4]; 4]; let mut y = [s(0.0); 64]; let mut bv = [s(0.0); 64]; let t0 = tick(); let nb = np.div_ceil(8); let mut on = [M::splat(false); BATCH]; for q in 0..np { let mut m = M::splat(true); for &(c, y) in &r.active { let v = mask(&w.st, q, n, c); m &= if y { v } else { !v } } on[q] = m }
     // one cone around each group of 64 rays: finds where they can start, and which parts they can touch
     let mut cone = [[0f32; 8]; 10]; let mut live = 0u8;
     for b in 0..nb { let qs = b * 8..(b * 8 + 8).min(np); let (mut c, mut k) = ([0f32; 6], 0.0); for q in qs.clone() { if !on[q].any() { continue } let z = on[q]; k += on[q].to_bitmask().count_ones() as f32; for a in 0..6 { c[a] += z.select(get(&w.st, q, n, r.args[a]), s(0.0)).reduce_sum() } }
@@ -62,7 +66,7 @@ fn follow(n: usize, r: &Ray, shape: &Shape, w: &mut Worker, ri: usize, np: usize
     let c = cone.map(F::from_array); let mut go = M::from_bitmask(live as u64) & c[6].simd_lt(s(1.5)); let wide = M::from_bitmask(live as u64) & !go; for f in &mut flags { *f |= wide.to_bitmask() as u8 }
     let (mut t, mut fresh) = (s(0.0), go); let mut e = vec![s(0.0); terms.len()];
     for it in 0..200 { if !go.any() { break } if it == 199 { for f in &mut flags { *f |= go.to_bitmask() as u8 } }
-        let x = [c[0] + c[3] * t, c[1] + c[4] * t, c[2] + c[5] * t]; let mut least = s(f32::MAX); shared(shape, &shape.base, &x, &mut bv, s(0.0), go, &mut w.evals[ri]); for (k, q) in terms.iter().enumerate() { e[k] = reach(q, &bv, &x, s(q.inv), least, s(0.0), go, &mut w.evals[ri]).0; least = least.simd_min(e[k]) }
+        let mut x = [c[0] + c[3] * t, c[1] + c[4] * t, c[2] + c[5] * t]; let mut least = s(f32::MAX); shared(shape, &shape.base, &mut x, &mut old, &mut bv, s(0.0), go, &mut w.evals[ri]); for (k, q) in terms.iter().enumerate() { e[k] = reach(q, &bv, &x, s(q.inv), least, s(0.0), go, &mut w.evals[ri]).0; least = least.simd_min(e[k]) }
         let rad = c[6] + c[7] * t; let clear = (least - rad - c[9] * t) / (s(1.0) + c[7] + c[9]); let step = (clear * s(0.98)).simd_max(rad * s(0.4) + t * s(0.004) + s(0.01));
         start = fresh.select(t + clear.simd_max(s(0.0)) * s(0.98), start); fresh &= clear.simd_gt(s(0.0)) & step.simd_eq(clear * s(0.98));
         let end = t + step; let reach = step + c[6] + c[7] * end + c[9] * end + s(0.002) + end * s(0.001); for (k, f) in flags.iter_mut().enumerate() { *f |= (e[k].simd_lt(reach) & go).to_bitmask() as u8 }
@@ -76,9 +80,9 @@ fn follow(n: usize, r: &Ray, shape: &Shape, w: &mut Worker, ri: usize, np: usize
         go &= t.simd_lt(far); if list.is_empty() { go = M::splat(false) }
         // a ray only meets a formula's steepness in its own direction
         for (i, &k) in list.iter().enumerate() { let x = terms[k].axes; along[i] = s(1.0) / (a[3].abs() * s(x[0]) + a[4].abs() * s(x[1]) + a[5].abs() * s(x[2])).simd_min(s(terms[k].steep)).simd_max(s(1e-4)) }
-        let bent = shape.bent.is_some() && w.bend; let mut far_ok = [s(0.0); 16];  let based = list.iter().any(|&k| terms[k].base.is_some());
+        let bent = shape.bent.is_some() && w.bend; let mut far_ok = [s(0.0); 16]; old = [[s(f32::NAN); 4]; 4]; y[3..6].copy_from_slice(&a[3..6]);  let based = list.iter().any(|&k| terms[k].base.is_some());
         for it in 0..if w.brute { 20000 } else { 2000 } { if !go.any() { break } w.steps[ri] += 1;
-            let x = [a[0] + a[3] * t, a[1] + a[4] * t, a[2] + a[5] * t]; let care = t * soft; if based { let y = [x[0], x[1], x[2], a[3], a[4], a[5]]; shared(shape, if bent { &shape.bent } else { &shape.base }, if bent { &y } else { &y[..3] }, &mut bv, care, go, &mut w.evals[ri]) }
+            let x = [a[0] + a[3] * t, a[1] + a[4] * t, a[2] + a[5] * t]; let care = t * soft; if based { y[..3].copy_from_slice(&x); shared(shape, if bent { &shape.bent } else { &shape.base }, if bent { &mut y } else { &mut y[..3] }, &mut old, &mut bv, care, go, &mut w.evals[ri]) }
             if based && bent { let keep = near * soft * s(w.tune[2]); for (i, b) in shape.bends.iter().enumerate() { let (v0, d0) = (bv[b.slot], bv[b.slope]); let (v, d) = if r.has_soft { (v0 - keep * t, d0 - keep) } else { (v0, d0) };
                 // v + d s - most s^2 / 2 stays above zero until here
                 let root = (d * d + s(2.0 * b.most) * v.simd_max(s(0.0))).sqrt() - d; far_ok[i] = v.simd_gt(s(0.0)).select(s(2.0) * v / root.simd_max(s(1e-9)), s(0.0)) * s(0.999); } } let (mut least, mut raw, mut who) = (s(f32::MAX), s(f32::MAX), i32x8::splat(0));

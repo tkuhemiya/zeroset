@@ -31,4 +31,11 @@ Flags: `--draft`, `--h 540`, `--threads N`, `--cam orbit|still`, `--keep` (redra
 RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C target-cpu=x86-64-v3" cargo run --release -- scenes/islands.zs --picture picture --out islands.png
 ```
 
-`--picture` picks any definition in the file, such as `cartoon` or `neon`. `--size 960x540`, `--threads 1`, `--time 2.5` and `--runs 3` also work. Set `NO_CULL=1` to turn off skipping. It needs AVX2.
+`--picture` picks any definition in the file, such as `cartoon` or `neon`. `--size 960x540`, `--threads 1`, `--time 2.5` and `--runs 3` also work. It needs AVX2.
+
+Set these to test the engine itself:
+
+- `BRUTE=1` draws the slow reference picture.
+- `NO_CULL=1` turns off skipping, and `NO_BEND=1` turns off the longer steps.
+- `CHECK=1` tests the region programs against random points and exits.
+- `OLD` picks the ray method by hand, one bit per ray. `OLD=63` steps every ray singly and `OLD=0` uses regions for all.

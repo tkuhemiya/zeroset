@@ -64,6 +64,14 @@ pub fn steep(g: &G, root: Id, dom: f32) -> (f32, [f32; 3]) {
     worst
 }
 
+/// Values that depend only on `keys`, the roundings that say which cell a point is in, and that the rest of the formulas need.
+pub fn cells(g: &G, roots: &[Id], keys: &[Id]) -> Vec<Id> {
+    let ord = g.order(roots, false); let mut kind = vec![0u8; g.ops.len()]; // 0 constant, 1 the same all over a cell, 2 moves
+    let mut out = vec![];
+    for &i in &ord { let o = g.ops[i as usize]; let most = o.args().into_iter().flatten().map(|a| kind[a as usize]).max().unwrap_or(0); kind[i as usize] = match o { Var(_) => 2, _ if keys.contains(&i) => 1, _ => most } }
+    for &i in &ord { if kind[i as usize] == 2 { for a in g.ops[i as usize].args().into_iter().flatten() { if kind[a as usize] == 1 && !out.contains(&a) { out.push(a) } } } } for &r in roots { if kind[r as usize] == 1 && !out.contains(&r) { out.push(r) } }
+    out
+}
 /// Proven limits on the second derivative along any straight line, lowest and highest. Bulging outward costs nothing:
 /// only the lowest one matters for "how soon could this reach zero", and it is 0 for a ball and for a plane.
 pub fn bend(g: &G, root: Id, dom: f32) -> f32 {

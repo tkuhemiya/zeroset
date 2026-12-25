@@ -12,7 +12,10 @@ pub struct Split { pub code: Code, pub walls: usize, pub parts: Vec<usize>, pub 
 pub struct Bend { pub slot: usize, pub slope: usize, pub most: f32 }
 pub struct Shape { pub bent: Option<Code>, pub bends: Vec<Bend>, pub splits: Vec<Split>, pub terms: Vec<Term>, pub base: Option<Code>, pub wide: Option<Code>, pub groups: Vec<Group> }
 /// Parts behind the same cheap test, computed together and only when the test fails.
-pub struct Group { pub cheap: usize, pub mask: usize, pub code: Code, pub slots: Vec<usize>, pub bent: Option<Code>, pub slopes: Vec<usize> }
+pub struct Group { pub cheap: usize, pub mask: usize, pub code: Code, pub slots: Vec<usize>, pub bent: Option<Code>, pub slopes: Vec<usize>, pub cell: Option<Cell> }
+/// Values that stay the same all over a grid cell. `code` finds them, `rest` takes them as inputs from slot 6 on,
+/// `keys` says which cell a point is in.
+pub struct Cell { pub keys: Code, pub nkeys: usize, pub code: Code, pub rest: Code }
 /// `base`: where the shared program leaves this part's value. `gate`: a cheap value and the test for when it will do.
 /// `guide`: proven never to reach zero, so it only limits steps.
 pub struct Term { pub walled: Option<Code>, pub region: Option<usize>, pub wide: Option<Code>, pub base: Option<usize>, pub bend: Option<usize>, pub core: Option<usize>, pub group: Option<usize>, pub gate: Option<Code>, pub guide: bool, pub lo: [f32; 3], pub hi: [f32; 3], pub code: Code, pub inv: f32, pub steep: f32, pub axes: [f32; 3], pub proven: bool }
@@ -103,7 +106,7 @@ pub fn terms(l: &mut Lang, shape: usize, dom: f32, threads: usize) -> Shape {
     let mut terms: Vec<Term> = out.into_iter().map(|t| t.into_inner().unwrap()).collect();
     let (o, ids) = vars(g, &parts); let mut roots: Vec<(Id, usize)> = vec![]; let mut found: Vec<(Id, Id, Vec<(Id, usize)>)> = vec![]; let mut n = 0;
     for (t, i) in terms.iter_mut().zip(ids) { if t.hi[0] - t.lo[0] < 1e8 && t.hi[2] - t.lo[2] < 1e8 && !t.guide { continue } t.base = Some(n); if let (Some((c, a, _)), Sel(_, _, full)) = (o.gate(i), o.ops[i as usize]) { let k = found.iter().position(|f| (f.0, f.1) == (c, a)).unwrap_or_else(|| { found.push((c, a, vec![])); found.len() - 1 }); found[k].2.push((full, n)); t.group = Some(k) } else { roots.push((i, n)) } n += 1 }
-    let mut groups = vec![]; for (c, a, m) in found { roots.extend([(a, n), (c, n + 1)]); groups.push(Group { cheap: n, mask: n + 1, code: compile(&o, &m), slots: m.iter().map(|m| m.1).collect(), bent: None, slopes: vec![] }); n += 2 }
+    let mut groups = vec![]; for (c, a, m) in found { roots.extend([(a, n), (c, n + 1)]); groups.push(Group { cheap: n, mask: n + 1, code: compile(&o, &m), slots: m.iter().map(|m| m.1).collect(), bent: None, slopes: vec![], cell: None }); n += 2 }
     assert!(n <= 32, "too many endless parts"); let base = (n > 0).then(|| compile(&o, &roots));
     // values that can only curve so much: their slope tells how far they surely stay above zero
     let mut bends: Vec<Bend> = vec![]; let bent = { let mut h = g.clone(); let mut list: Vec<(Id, usize)> = parts.iter().zip(&terms).filter_map(|(&i, t)| (t.base.is_some() && t.group.is_none()).then(|| (i, t.base.unwrap()))).collect();
@@ -114,7 +117,10 @@ pub fn terms(l: &mut Lang, shape: usize, dom: f32, threads: usize) -> Shape {
     for k in 0..groups.len() { let mut h = g.clone(); let mut all: Vec<(Id, usize)> = vec![]; let mut ids: Vec<Id> = vec![];
         for (&i, t) in parts.iter().zip(&mut terms).filter(|(_, t)| t.group == Some(k)) { ids.push(i); let core = g.gate(i).unwrap().2; let most = crate::facts::bend(g, core, dom); if most > 100.0 || bends.len() >= 16 { continue } let d = h.slopes(core); let mut s = h.c(0.0); for k in 0..3 { let v = h.raw(Var(P + 3 + k)); let m = h.mul(d[k as usize], v); s = h.add(s, m) }
             let b = bends.len(); all.extend([(core, 32 + 2 * b), (s, 33 + 2 * b)]); groups[k].slopes.push(33 + 2 * b); t.core = Some(b); bends.push(Bend { slot: 32 + 2 * b, slope: 33 + 2 * b, most }) }
-        if !all.is_empty() { let n = ids.len(); ids.extend(all.iter().map(|a| a.0)); let (o, ids) = vars(&h, &ids); let mut r: Vec<(Id, usize)> = ids[..n].iter().zip(&groups[k].slots).map(|(&i, &s)| if let Sel(_, _, full) = o.ops[i as usize] { (full, s) } else { unreachable!() }).collect(); r.extend(ids[n..].iter().zip(&all).map(|(&i, a)| (i, a.1))); groups[k].bent = Some(compile(&o, &r)) } }
+        if !all.is_empty() { let n = ids.len(); let mut keys = vec![]; for &i in &ids { for w in crate::region::walls(g, g.gate(i).unwrap().2) { if !keys.contains(&w) { keys.push(w) } } } ids.extend(all.iter().map(|a| a.0)); let end = ids.len(); ids.extend(&keys); let (o, mut ids) = vars(&h, &ids); let keys = ids.split_off(end); let mut r: Vec<(Id, usize)> = ids[..n].iter().zip(&groups[k].slots).map(|(&i, &s)| if let Sel(_, _, full) = o.ops[i as usize] { (full, s) } else { unreachable!() }).collect(); r.extend(ids[n..].iter().zip(&all).map(|(&i, a)| (i, a.1))); groups[k].bent = Some(compile(&o, &r));
+            let ids: Vec<Id> = r.iter().map(|r| r.0).collect(); let fixed = crate::facts::cells(&o, &ids, &keys);
+            if !keys.is_empty() && keys.len() <= 4 && fixed.len() <= 58 { let list = |v: &[Id]| v.iter().enumerate().map(|(k, &i)| (i, k)).collect::<Vec<_>>(); let mut q = G::default(); let m = q.copy(&o, &ids, false, |q, i| fixed.iter().position(|f| *f == i).map(|k| q.raw(Var(6 + k as u16)))); let r: Vec<(Id, usize)> = m.into_iter().zip(&r).map(|(i, r)| (i, r.1)).collect();
+                let c = Cell { keys: compile(&o, &list(&keys)), nkeys: keys.len(), code: compile(&o, &list(&fixed)), rest: compile(&q, &r) }; if std::env::var("SHOW").is_ok() { println!("cell: {} ops for {} values, {} ops left of {}", c.code.ops, fixed.len(), c.rest.ops, groups[k].bent.as_ref().unwrap().ops) } groups[k].cell = Some(c) } } }
     for t in &mut terms { let s = t.group.map(|k| groups[k].cheap).or(t.base); t.bend = s.and_then(|s| bends.iter().position(|b| b.slot == s)) }
     let mut outlines: Vec<Option<Id>> = vec![]; let mut kinds: Vec<(Vec<Id>, Vec<usize>, Vec<Id>)> = vec![];
     for (n, &i) in parts.iter().enumerate() { let full = if let (Some(_), Sel(_, _, f)) = (g.gate(i), g.ops[i as usize]) { f } else { i }; let w = crate::region::walls(g, full); if terms[n].guide || terms[n].wide.is_some() || w.is_empty() || w.len() > 3 { continue }
