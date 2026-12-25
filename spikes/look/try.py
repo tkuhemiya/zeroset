@@ -4,25 +4,27 @@
   try.py scenes/barn.zs --ref ref.webp --out DIR    draw next to the reference. Both are remembered: later just try.py scenes/barn.zs
   try.py scenes/barn.zs --note "..." --edit <<'END'  change the scene first, then draw. Two kinds of change, mixed freely:
       name = ...                                       a whole definition replaces the one with that name, or is added
-      old text ==> new text                            on one line; the old text must be in the scene exactly once
+      old text ==> new text                            the old text must be in the scene exactly once
+      several old lines, then a line with only ==>, then the new lines. A blank line ends it
       END
   --undo                   put the scene back to before the last --edit
   --list [name ...]        every named thing: how much of it is seen, what hides it, where it is on screen and in the world, its colour
   --at 200,600 roof        what is at a pixel (or on a thing): its place, colour, light values, and what blocks each light ray
   --zoom 640,130,1070,340  a closer look at one area (reference pixels), or at a thing by name: --zoom goose
+  --overlay                the outlines of both pictures on top of each other: red is the reference, blue is ours. Best for size, place and shape
   --views from_left ...    the main picture and other cameras in one sheet
   --picture beam           use another definition as the picture
   --times 0 0.5 1          the scene at several moments in one sheet (`time` in the scene)
   --shape 1200x800         the picture's size, when there is no reference: a scene can also be made from a description
   --pick 100,200 500,600   only the reference's colours at these points
 """
-import argparse, collections, json, os, re, signal, subprocess, sys, time
-from PIL import Image, ImageDraw
+import argparse, collections, hashlib, json, os, re, signal, subprocess, sys, time
+from PIL import Image, ImageDraw, ImageFilter
 import numpy as np
 signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # so `| head` ends this quietly
 here = os.path.dirname(os.path.abspath(__file__)); a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 a.add_argument('scene'); a.add_argument('--ref'); a.add_argument('--out'); a.add_argument('--edit', action='store_true'); a.add_argument('--undo', action='store_true'); a.add_argument('--list', nargs='*'); a.add_argument('--at', nargs='+')
-a.add_argument('--picture', default='picture'); a.add_argument('--zoom'); a.add_argument('--views', nargs='+'); a.add_argument('--pick', nargs='+', default=[]); a.add_argument('--height', type=int, default=750); a.add_argument('--note', default=''); a.add_argument('--times', nargs='+'); a.add_argument('--shape')
+a.add_argument('--picture', default='picture'); a.add_argument('--zoom'); a.add_argument('--views', nargs='+'); a.add_argument('--pick', nargs='+', default=[]); a.add_argument('--height', type=int, default=750); a.add_argument('--note', default=''); a.add_argument('--times', nargs='+'); a.add_argument('--shape'); a.add_argument('--overlay', action='store_true')
 o = a.parse_args(); mind = os.path.join(here, 'target/try.json'); kept = json.load(open(mind)) if os.path.exists(mind) else {}; mine = kept.setdefault(os.path.abspath(o.scene), {})
 for k in ('ref', 'out', 'shape'):
     if getattr(o, k): mine[k] = getattr(o, k) if k == 'shape' else os.path.abspath(getattr(o, k))
@@ -39,15 +41,24 @@ if o.pick:
 def change(text, asked):
     """Applies every change or none. A definition starts at the left edge and runs until the next thing that does."""
     said, wrong, block = [], [], []; blocks = []; start = re.compile(r'([A-Za-z_]\w*) *=(?!=)')
-    for l in asked.split('\n'):
-        if '==>' in l: blocks.append(('swap', l)); block = None
+    lines = asked.split('\n'); rest = []; i = 0
+    while i < len(lines):  # a swap of several lines: from the last blank line to ==>, and on to the next blank line
+        if not lines[i].strip().startswith('==>'): rest.append(lines[i]); i += 1; continue
+        old = []
+        while rest and rest[-1].strip() and '==>' not in rest[-1]: old.insert(0, rest.pop())
+        new = [lines[i].strip()[3:].strip()] if lines[i].strip() != '==>' else []; i += 1
+        while i < len(lines) and lines[i].strip() and '==>' not in lines[i]: new.append(lines[i]); i += 1
+        blocks.append(('swap', ('\n'.join(old), '\n'.join(new))))
+    for l in rest:
+        if '==>' in l: blocks.append(('swap', tuple(s.strip() for s in l.split('==>', 1)))); block = None
         elif start.match(l): block = [l]; blocks.append((start.match(l).group(1), block))
         elif block is not None and blocks and (l.startswith((' ', '\t', ')', ']', '}', '|')) or not l.strip()): block.append(l)
         elif l.startswith('#') or not l.strip(): block = None
-        else: wrong.append(f'line {asked[:asked.find(l)].count(chr(10)) + 1} is not a definition and not `old ==> new`: {l[:80]}' + ('. Both sides of ==> must be on one line; to change several lines, send the whole definition' if '==>' in asked else ''))
+        else: wrong.append(f'line {asked[:asked.find(l)].count(chr(10)) + 1} is not a definition and not `old ==> new`: {l[:80]}')
     for name, b in blocks:
         if name == 'swap':
-            old, new = (s.strip() for s in b.split('==>', 1)); n = text.count(old) if old else 0
+            old, new = b; n = text.count(old) if old.strip() else 0
+            if not old.strip(): wrong.append(f'nothing before ==> to look for: {new[:80]}'); continue
             if n != 1: wrong.append(f'the scene has this {n} times, not once: {old[:90]}'); continue
             home = [m.group(1) for l in text[:text.find(old) + len(old)].split('\n') if (m := start.match(l))]; text = text.replace(old, new); said.append('a part of ' + home[-1] if home else 'a part'); continue
         new = '\n'.join(b).rstrip(); lines = text.split('\n'); at = [i for i, l in enumerate(lines) if start.match(l) and start.match(l).group(1) == name]
@@ -62,6 +73,7 @@ if o.undo:
 if o.edit:
     now = open(o.scene).read(); new, said, wrong = change(now, sys.stdin.read())
     if wrong: sys.exit('NOTHING CHANGED\n' + '\n'.join(wrong))
+    if new == now: sys.exit('NOTHING CHANGED: the scene already says exactly this')
     open(back, 'w').write(now); open(o.scene, 'w').write(new); print('changed ' + ', '.join(said))
 
 # ---- running the engine
@@ -120,6 +132,17 @@ if o.list is not None:
     sys.exit()
 
 t = time.time()
+if o.overlay:
+    if not ref: sys.exit('There is no reference to lay over. Name it once: --ref picture.png')
+    wait(run('--picture', o.picture, size=(W, H), out=raw)); f = os.path.join(o.out, 'overlay.png')
+    def lines_of(im):
+        v = np.asarray(im.convert('RGB').filter(ImageFilter.GaussianBlur(H / 700)), float); e = np.zeros(v.shape[:2])
+        e[1:-1, 1:-1] = np.maximum(np.abs(v[1:-1, 2:] - v[1:-1, :-2]).max(2), np.abs(v[2:, 1:-1] - v[:-2, 1:-1]).max(2)); return np.clip(e / 35 - .3, 0, 1)[..., None]
+    page = np.full((H, W, 3), 255.) - lines_of(ref) * [0, 200, 200] - lines_of(Image.open(raw).resize((W, H))) * [200, 130, 0]
+    s = max(1, min(1400 / W, 1100 / H)); im = Image.fromarray(np.clip(page, 0, 255).astype('uint8')).resize((round(W * s), round(H * s))); g = ImageDraw.Draw(im)
+    for v in range(0, W, 100): g.line((v * s, 0, v * s, 8), 'black'); g.text((v * s + 2, 0), str(v), 'black')
+    for v in range(0, H, 100): g.line((0, v * s, 8, v * s), 'black'); g.text((2, v * s), str(v), 'black')
+    im.save(f); print(f'red is the reference, blue is ours. Look at {f}'); sys.exit()
 if o.views or o.times:
     ims = []; tall = (round(700 * W / H), 700) if W <= H else (700, round(700 * H / W)); shots = [(o.picture, t_) for t_ in o.times] if o.times else [(v, '0') for v in [o.picture] + o.views]
     for v, t_ in shots: wait(run('--picture', v, '--time', t_, size=tall, out=raw), v); ims.append(Image.open(raw).convert('RGB'))
@@ -135,10 +158,10 @@ elif o.zoom:
     if area[2] - area[0] < 20 or area[3] - area[1] < 20: sys.exit(f'{o.zoom} is outside the picture')
 h = H if o.zoom else o.height; w = round(W * h / H); draw = run('--picture', o.picture, size=(w, h), out=raw); look = o.picture == 'picture' and not o.zoom; ask = run('--picture', o.picture, '--ask', 'all', size=size(750)) if look else None
 wait(draw); took = time.time() - t
-log = os.path.join(o.out, 'log.tsv'); closer = o.zoom or o.picture != 'picture'; n = (sum(1 for l in open(log) if l.split('\t')[4:6] == ['picture', '']) if os.path.exists(log) else 0) + (not closer)  # a closer look isn't a new try
+log = os.path.join(o.out, 'log.tsv'); mark = hashlib.md5(open(o.scene, 'rb').read()).hexdigest(); closer = bool(o.zoom) or o.picture != 'picture' or mine.get('drawn') == mark; mine['drawn'] = mine.get('drawn') if closer else mark; json.dump(kept, open(mind, 'w'), indent=1); n = (sum(1 for l in open(log) if l.split('\t')[4:6] == ['picture', '']) if os.path.exists(log) else 0) + (not closer)  # a closer look isn't a new try
 ours = Image.open(raw).convert('RGB').resize((W, H), Image.LANCZOS); small = (W // 10, H // 10)
 d = np.abs(np.asarray(ref.resize(small, Image.BOX), float) - np.asarray(ours.resize(small, Image.BOX), float)).mean(2) / 255 if ref else np.zeros(1)
-open(log, 'a').write(f'{n}\t{time.time():.0f}\t{took * 1000:.0f}\t{d.mean() * 100:.3f}\t{o.picture}\t{o.zoom or ""}\t{o.note}\n')
+open(log, 'a').write(f'{n}\t{time.time():.0f}\t{took * 1000:.0f}\t{d.mean() * 100:.3f}\t{o.picture}\t{o.zoom or ("again" if closer and look else "")}\t{o.note}\n')
 A, B = (ref or ours).crop(area), ours.crop(area); two = bool(ref); s = min(900 / A.height, 800 / A.width); big = (round(A.width * s), round(A.height * s)); both = Image.new('RGB', (big[0] * (1 + two) + 10 * two, big[1] + 22), 'white')
 both.paste(A.resize(big, Image.LANCZOS), (0, 22)); right = (big[0] + 10) * two; both.paste(B.resize(big, Image.LANCZOS), (right, 22)); g = ImageDraw.Draw(both); two and g.text((4, 5), 'REFERENCE', 'black'); g.text((right + 4, 5), f'OURS, try {n}', 'black')
 step = next(k for k in (5, 10, 20, 25, 50, 100, 200) if (area[2] - area[0]) / k <= 9 or k == 200)  # rulers, in reference pixels
@@ -148,7 +171,11 @@ for left in {0, right}:
 f = os.path.join(o.out, f'try-{n:04}{"-closer" if closer else ""}.png'); both.save(f); both.save(os.path.join(o.out, 'latest.png'))
 print(f'try {n}: drew {w}x{h} in {took * 1000:.0f} ms. Look at {f}')
 if look:
-    ours.save(os.path.join(o.out, 'whole.png')); ref and print(f'average difference from the reference {d.mean() * 100:.2f}%')
+    ours.save(os.path.join(o.out, 'whole.png'))
+    if ref:
+        print(f'average difference from the reference {d.mean() * 100:.2f}%'); ch, cw = -(-d.shape[0] // 8), -(-d.shape[1] // 8)
+        cells = sorted(((d[y:y + ch, x:x + cw].mean(), x * 10, y * 10) for y in range(0, d.shape[0], ch) for x in range(0, d.shape[1], cw)), reverse=True)[:3]
+        print('  furthest off: ' + '; '.join(f'--zoom {x},{y},{min(x + cw * 10, W)},{min(y + ch * 10, H)} by {v:.0%}' for v, x, y in cells))
     # what a picture doesn't tell: things that are there but can't be seen. Only what is new since the last try
     said, _ = ask.communicate(); T = json.loads(said)['things'] if ask.returncode == 0 else []; now = {}
     for i, q in enumerate(T):

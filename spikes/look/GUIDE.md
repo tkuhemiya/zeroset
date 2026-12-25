@@ -90,6 +90,35 @@ picture = painting |> (p => store(p, { smooth: 6 })) |> (p => xy => screen(p(xy)
 
 `store(p, { smooth: 6 })` smooths jagged edges of the value called `color`. `screen` turns light into what screens expect, so only use it for 3D light and not for colours picked from a picture.
 
+### Curved bodies: cars, shoes, animals, ships
+
+Pushing a side view out with `extrude` gives flat sides. Real bodies curve in every direction, so describe them with a few lines instead:
+
+```scene
+spine = curve([[-2, 0.7], [-0.9, 0.7], [-0.4, 1.2], [0.5, 1.2], [1, 0.75], [2, 0.5]], 0.2)
+plan = curve([[-2, 0.6], [-1.2, 0.85], [1.2, 0.85], [2, 0.5]], 0.3)
+wheel_at = [1.2, 0.35]
+hull_shape = hull(-2, 2,
+  (x, z) => spine(x) - 0.15 * z * z + 0.15 * bump(x - wheel_at.x, 0.7) * bump(z - 0.65, 0.3),
+  (x, z) => 0.2,
+  (x, y) => plan(x) - 0.3 * max(y - 0.6, 0), 0.12)
+arch = p => max(length(p.xy - wheel_at) - 0.4, 0.5 - abs(p.z))
+picture = clay(hull_shape |> cut(arch), sides([0, 0.6, 0], 2.2))
+```
+
+- **`curve(points, round)`** gives a smooth line through a few `[x, y]` points, left to right. Small `round` leaves creases, large gives sweeps.
+- **`hull(from, to, top, bottom, side, round)`** is a body lying along x. `top(x, z)` and `bottom(x, z)` are heights, `side(x, y)` is how wide it is at that height. z counts from the middle, so both sides match.
+- **Shape it by adding to those lines.** `- 0.15 * z * z` crowns a roof. `+ 0.2 * bump(x - 1, 0.7) * bump(z - 0.6, 0.3)` raises a fender. `- 0.3 * max(y - 0.6, 0)` leans the windows inward.
+- Join a cabin to a lower body with `blend(0.1, cabin)`. Cut arches, vents and grilles after that.
+- **Paint windows, doors and seams on,** by position in the look. Glass that follows a curved body should be colour, not a separate part. A seam is a thin line: `abs(p.x - 0.5) < 0.006`.
+- **Name what several parts share,** like the middle of a wheel, and use the name in the wheel, its arch and its rim.
+- Get the body right in grey first: `--picture` with `clay(body, sides(at, size))`.
+- `scenes/carrera.zs` is a full example, with glossy paint under studio lamps.
+
+### Drawn with ink
+
+`outline(width, ink, inside)` adds ink where depth or direction jumps, and with `inside` above 0 also where colours meet. Give flat colours without lights, in two or three tones by which way a surface faces. **Colours picked from a picture are already screen colours, so end with `clamp(p(xy).color)` and not with `screen` or `film`.** The background needs `n: [0, 1, 0]` and a floor the same `depth` as the sky, or ink marks the horizon.
+
 ### Glass, liquid, polished metal
 
 Shiny things show what is around them, so give them something to show: a dark room with a few `softbox` lamps. `through` follows a ray through clear stuff and bends it at every boundary.
@@ -132,7 +161,7 @@ move([8, 0.4, 7]) ==> move([9, 0.4, 7])
 END
 ```
 
-- **Changing:** a whole definition replaces the one with that name, or is added. For a small change inside a long definition, write `old text ==> new text` on one line. If any change doesn't fit, none is made and every reason is listed. `--undo` goes back one edit. There's no need for a script of your own.
+- **Changing:** a whole definition replaces the one with that name, or is added. For a small change inside a long definition, write `old text ==> new text`. For several lines, put the old lines, a line with only `==>`, and the new lines, with a blank line after. If any change doesn't fit, none is made and every reason is listed. `--undo` goes back one edit. There's no need for a script of your own.
 - **The first time,** add `--ref reference.webp --out folder`. Both are remembered. With no reference, use `--shape 1200x800 --out folder`.
 - **`can't be seen: ...`** names things that are hidden, outside the picture, or cut away by a surrounding box. Some are meant to be, like the back of a barn. If one isn't, fix it now, because it won't show in the picture.
 
@@ -143,6 +172,7 @@ Ask for facts before you guess from a picture:
 - **A closer look:** `--zoom goose_body` finds the thing by itself. `--zoom left,top,right,bottom` takes an area.
 - **Its shape from all sides:** `--picture name` with `clay(shape, sides(...))`. `--views from_left from_above` shows other cameras.
 - **Movement:** `--times 0 0.5 1` shows those moments side by side, for a scene that uses `time`.
+- **Right place, right size?** `--overlay` draws the outlines of both pictures over each other, the reference in red. Use it early: it shows at once what is too big, too high or missing. After each draw, `furthest off` names the areas to `--zoom`. The average difference can't judge small things, so trust your eyes there.
 - **Reference colours:** `--pick x,y x,y`.
 
 Pictures are for judging how it looks. Facts are for finding out where things are and why light does what it does. Names come from your definitions, so give things names worth reading.

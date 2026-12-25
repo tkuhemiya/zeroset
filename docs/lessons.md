@@ -59,6 +59,13 @@ With facts and editing built in (round three, a fresh Haiku on the same scene, o
 - **Facts found causes in one step:** lights buried in a rim, a pale roof from the moon's edge light, orange on walls from a window's spill.
 - **Facts can't say "reads as grass".** Grass took about six tries and geese about seven, judged from pictures alone. `--list` now says how far a thing stands out from what is around it, which covers part of this.
 
+From a hatchback in ink (a fresh Haiku, 81 tries, one drawn reference):
+
+- **The language decides the shape.** With only `extrude` for bodies, it made a flat side view pushed out sideways, and wrote that it couldn't do better. `curve` and `hull` now describe a body by a few lines.
+- **An overlay of outlines found what eyes didn't.** Errors of 15 to 30 pixels showed at once, after 30 tries without. It's now `--overlay`.
+- **The average difference misleads near the end.** It got worse for changes that looked better, and couldn't see lights or lettering.
+- **Examples are copied over warnings.** It read that `screen` is wrong for picked colours, then copied an example that used it. Eight tries went by with every colour off.
+
 ## What glass taught the engine
 
 The first real glass scene drew 17% of its pixels wrong. Three faults, all fixed:
@@ -66,6 +73,8 @@ The first real glass scene drew 17% of its pixels wrong. Three faults, all fixed
 - **Thin skins were stepped through.** Near a surface, the smallest step was longer than the distance that counts as a hit. A solid catches that, because its inside is negative. A skin has no inside.
 - **Bounds overflowed.** Five squarings in a row passed what a number can hold, turned into "not a number", and a later `min` hid it. What could overflow is now worked out ahead and held back.
 - **A sound bound can still be useless.** One stretch promised a slope no worse than 10^15, so rays crept and gave up. A stretch now never uses a looser slope than the whole part's. This also took the bottle from 7.5 s to 1.2 s.
+
+**The exact picture needs checking too.** The shortcut-free mode stopped short of surfaces when a shape's slope bound was loose, so a right answer looked 5% wrong.
 
 `spikes/look/check.py` compares every scene with its shortcut-free picture. A new kind of scene belongs in `scenes/checks/`.
 

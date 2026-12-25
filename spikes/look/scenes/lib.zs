@@ -71,8 +71,29 @@ grown = size => shape => p => shape(p / size) * size
 scaled = size => shape => p => let s = shape(p / size) { ...s, d: s.d * size }
 mirrored = shape => p => shape([abs(p.x), p.y, p.z])
 soft_min = k => known((a, b) => let h = max(k - abs(a - b), 0) min(a, b) - h * h / (4 * k), { steep: 1, average: true })
+soft_max = k => (a, b) => -soft_min(k)(-a, -b)
 blend = (k, b) => a => p => soft_min(k)(a(p), b(p))
 cut = b => a => p => max(a(p), -b(p))
+
+# ---- curved bodies
+# a smooth line through a few points, left to right: curve([[0, 1], [2, 3], [5, 0]])(x) gives y. It is flat beyond both ends.
+# `round` is how wide each corner is rounded: small gives creases, large gives long sweeps that pass a little inside the corners.
+# Made of ramps that each start at one point. An average of straight lines can't leave their range or be steeper: facts for free
+curve = (points, round = 0.2) =>
+  let ramp = u => (u + sqrt(u * u + round * round)) / 2
+  let parts = f => fold(points, { x: 0, y: 0, was: 0, sum: 0, first: 1 }, (s, q) =>
+    let now = if s.first > 0.5 then 0 else (q.y - s.y) / (q.x - s.x)
+    { x: q.x, y: q.y, was: now, sum: if s.first > 0.5 then q.y else f(s, now), first: 0 })
+  let least = fold(points, 1000000, (m, q) => min(m, q.y)) let most = fold(points, -1000000, (m, q) => max(m, q.y))
+  known(x => let s = parts((s, now) => s.sum + (now - s.was) * ramp(x - s.x)) s.sum - s.was * ramp(x - s.x), { low: least, high: most, steep: steep_of(points) })
+# the steepest stretch between neighbours
+steep_of = points => let s = fold(points, { x: 0, y: 0, most: 0.001, first: 1 }, (s, q) => { x: q.x, y: q.y, most: if s.first > 0.5 then s.most else max(s.most, abs(q.y - s.y) / (q.x - s.x)), first: 0 }) s.most
+# 1 at 0, falling smoothly to 0 around `wide`: for bulges and dents added to a line
+bump = (x, wide) => let q = max(1 - (x / wide)^2, 0) q * q
+# a body lying along x: under the height `top(x, z)`, over `bottom(x, z)`, and `side(x, y)` wide to each side of z = 0.
+# z is given as a distance from the middle, so both sides are alike. `round` softens the edges where these meet
+hull = (from, to, top, bottom, side, round = 0.1) => p => let z = abs(p.z) let m = soft_max(round)
+  m(m(p.y - top(p.x, z), bottom(p.x, z) - p.y), m(z - side(p.x, p.y), max(from - p.x, p.x - to)))
 
 # ---- surfaces: a distance plus what it looks like. A look takes { p, n } and gives a record
 paint = look => shape => p => { d: shape(p), look }
@@ -203,11 +224,16 @@ bloom = (amount, from = 1) => pic =>
   let wide = store(blur(soft, [16, 0]), { shrink: 4 })
   let wider = store(blur(wide, [0, 16]), { shrink: 4 })
   xy => { ...pic(xy), color: pic(xy).color + (between(soft, 4)(xy) + between(wider, 4)(xy)) * (amount / 2) }
-outline = (width, ink) => pic => xy =>
-  let a = pic(xy)
-  let edge = o => let b = pic(xy + o * width) let c = pic(xy - o * width)
-    max(smooth(0.02, 0.06, abs(b.depth + c.depth - 2 * a.depth) / a.depth), smooth(0.5, 0.9, length(b.n - c.n) / 1.4) * smooth(60, 20, a.depth))
-  { ...a, color: mix(a.color, ink, max(edge([1, 0]), edge([0, 1]))) }
+# ink where depth or direction jumps. `inside` above 0 also draws it where the colour changes: 1 for strong changes only, 5 for faint ones
+outline = (width, ink, inside = 0) => pic =>
+  let found = store(xy => let a = pic(xy)
+    let edge = o => let b = pic(xy + o) let c = pic(xy - o)
+      max(max(smooth(0.02, 0.06, abs(b.depth + c.depth - 2 * a.depth) / a.depth), smooth(0.5, 0.9, length(b.n - c.n) / 1.4) * smooth(60, 20, a.depth)), if inside > 0 then smooth(0.3, 0.6, length(b.color - c.color) * inside) else 0)
+    { on: max(edge([1, 0]), edge([0, 1])) })
+  # then softened and cut off again, which rounds the pixel steps away
+  let near = fold(25, 0, (m, i) => let o = [i - 5 * floor(i / 5) - 2, floor(i / 5) - 2] m + decay(-dot(o, o) / (2 * width * width)))
+  xy => let ink_here = smooth(0.12, 0.45, fold(25, 0, (m, i) => let o = [i - 5 * floor(i / 5) - 2, floor(i / 5) - 2] m + found(xy + o).on * decay(-dot(o, o) / (2 * width * width))) / near)
+    { ...pic(xy), color: mix(pic(xy).color, ink, ink_here) }
 # film-like curve, then the encoding screens expect
 film = (exposure = 1) => pic => xy => let x = pic(xy).color * exposure
   let c = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)) screen(c)

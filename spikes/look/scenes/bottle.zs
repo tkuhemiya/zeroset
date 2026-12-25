@@ -1,7 +1,6 @@
 # A cat-eared glass bottle of green tonic, in a photo studio. Real refraction: rays bend at every boundary they meet.
 
 # ---- shapes
-soft_max = k => (a, b) => -soft_min(k)(-a, -b)
 # a box with its edges cut at 45 degrees and slightly rounded
 gem_box = (size, corner, k) => known(p => let q = abs(p) - size let m = soft_max(k)
   m(m(m(q.x, q.y), q.z), m(m((q.x + q.z + corner) * 0.7071, (q.x + q.y + corner * 0.6) * 0.7071), (q.y + q.z + corner * 0.6) * 0.7071)), { steep: 1 })
